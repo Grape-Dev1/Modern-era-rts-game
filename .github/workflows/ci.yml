@@ -61,7 +61,8 @@ jobs:
         run: cmake --preset ${{ matrix.preset }} -DRTS_WARNINGS_AS_ERRORS=ON
 
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        # -k 0: report every compile error in one run instead of stopping at the first.
+        run: cmake --build --preset ${{ matrix.preset }} -- -k 0
 
       - name: Unit and determinism tests
         run: ctest --preset ${{ matrix.preset }}

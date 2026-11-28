@@ -648,7 +648,7 @@ struct Renderer::Impl {
                 glm::vec3 p = c + u * (s.x * 0.5f) + w * (s.y * 0.5f);
                 v.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}});
             }
-            for (std::uint16_t i : {0, 1, 2, 0, 2, 3}) idx.push_back(static_cast<std::uint16_t>(base + i));
+            for (int i : {0, 1, 2, 0, 2, 3}) idx.push_back(static_cast<std::uint16_t>(base + i));
         };
         face({1, 0, 0}, {0, 0, 1}, {0, 1, 0});
         face({-1, 0, 0}, {0, 0, 1}, {0, 1, 0});
