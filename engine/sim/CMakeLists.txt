@@ -1,0 +1,14 @@
+add_library(rts_sim
+    src/command.cpp
+    src/flowfield.cpp
+    src/fog.cpp
+    src/map.cpp
+    src/replay.cpp
+    src/scenario.cpp
+    src/world.cpp
+)
+add_library(rts::sim ALIAS rts_sim)
+target_include_directories(rts_sim PUBLIC include)
+# The simulation must never depend on rendering, platform or floating-point math libraries.
+target_link_libraries(rts_sim PUBLIC rts::core EnTT::EnTT)
+rts_set_warnings(rts_sim)

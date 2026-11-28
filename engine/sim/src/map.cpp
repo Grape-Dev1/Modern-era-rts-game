@@ -1,0 +1,148 @@
+#include "rts/sim/map.hpp"
+
+#include <algorithm>
+
+namespace rts::sim {
+namespace {
+
+std::uint32_t hash3(std::int32_t x, std::int32_t y, std::uint64_t seed) {
+    std::uint64_t h = seed * 0x9E3779B97F4A7C15ULL;
+    h ^= static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) * 0xC2B2AE3D27D4EB4FULL;
+    h ^= static_cast<std::uint64_t>(static_cast<std::uint32_t>(y)) * 0x165667B19E3779F9ULL;
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33;
+    h *= 0xC4CEB9FE1A85EC53ULL;
+    h ^= h >> 33;
+    return static_cast<std::uint32_t>(h);
+}
+
+// Lattice value in [0, 1).
+Fixed latticeValue(std::int32_t x, std::int32_t y, std::uint64_t seed) {
+    return Fixed::fromRaw(static_cast<std::int64_t>(hash3(x, y, seed) >> 16));
+}
+
+Fixed smoothstep(Fixed t) { return t * t * (3_fx - t * 2); }
+
+// Smooth value noise in [0, 1) with lattice spacing `spacing` vertices.
+Fixed valueNoise(std::int32_t vx, std::int32_t vy, std::int32_t spacing, std::uint64_t seed) {
+    std::int32_t gx = vx / spacing;
+    std::int32_t gy = vy / spacing;
+    Fixed tx = smoothstep(Fixed::fromRatio(vx % spacing, spacing));
+    Fixed ty = smoothstep(Fixed::fromRatio(vy % spacing, spacing));
+    Fixed a = latticeValue(gx, gy, seed);
+    Fixed b = latticeValue(gx + 1, gy, seed);
+    Fixed c = latticeValue(gx, gy + 1, seed);
+    Fixed d = latticeValue(gx + 1, gy + 1, seed);
+    return lerp(lerp(a, b, tx), lerp(c, d, tx), ty);
+}
+
+}  // namespace
+
+Map::Map(const MapDesc& desc) : desc_(desc) {
+    generateHeights();
+    computeCosts();
+}
+
+CellCoord Map::cellOf(FVec2 p) const {
+    return {static_cast<std::int32_t>((p.x / desc_.cellSize).toInt()),
+            static_cast<std::int32_t>((p.y / desc_.cellSize).toInt())};
+}
+
+FVec2 Map::cellCenter(CellCoord c) const {
+    return {desc_.cellSize * c.x + desc_.cellSize / 2, desc_.cellSize * c.y + desc_.cellSize / 2};
+}
+
+FVec2 Map::clampToMap(FVec2 p) const {
+    Fixed eps = Fixed::fromRaw(1);
+    return {clamp(p.x, 0_fx, worldWidth() - eps), clamp(p.y, 0_fx, worldHeight() - eps)};
+}
+
+Fixed Map::vertexHeight(std::int32_t vx, std::int32_t vy) const {
+    vx = std::clamp(vx, 0, desc_.width);
+    vy = std::clamp(vy, 0, desc_.height);
+    return heights_[static_cast<std::size_t>(vy * (desc_.width + 1) + vx)];
+}
+
+Fixed Map::heightAt(FVec2 p) const {
+    p = clampToMap(p);
+    Fixed fx = p.x / desc_.cellSize;
+    Fixed fy = p.y / desc_.cellSize;
+    auto vx = static_cast<std::int32_t>(fx.toInt());
+    auto vy = static_cast<std::int32_t>(fy.toInt());
+    Fixed tx = fx - Fixed::fromInt(vx);
+    Fixed ty = fy - Fixed::fromInt(vy);
+    Fixed h00 = vertexHeight(vx, vy);
+    Fixed h10 = vertexHeight(vx + 1, vy);
+    Fixed h01 = vertexHeight(vx, vy + 1);
+    Fixed h11 = vertexHeight(vx + 1, vy + 1);
+    return lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), ty);
+}
+
+std::uint8_t Map::cost(MoveLayer layer, CellCoord c) const {
+    if (!inBounds(c)) return kBlocked;
+    auto i = static_cast<std::size_t>(index(c));
+    switch (layer) {
+        case MoveLayer::Land: return landCost_[i];
+        case MoveLayer::Naval: return navalCost_[i];
+        case MoveLayer::Air: return 10;
+    }
+    return kBlocked;
+}
+
+void Map::generateHeights() {
+    const std::int32_t vw = desc_.width + 1;
+    const std::int32_t vh = desc_.height + 1;
+    heights_.assign(static_cast<std::size_t>(vw * vh), Fixed{});
+
+    struct Octave {
+        std::int32_t spacing;
+        Fixed amplitude;
+    };
+    // Large hills down to small bumps. Heights in metres.
+    const Octave octaves[] = {{64, 48_fx}, {32, 20_fx}, {16, 8_fx}, {8, 3_fx}};
+
+    for (std::int32_t vy = 0; vy < vh; ++vy) {
+        for (std::int32_t vx = 0; vx < vw; ++vx) {
+            Fixed h = -14_fx;  // shifts part of the map below sea level
+            std::uint64_t octaveSeed = desc_.seed;
+            for (const Octave& o : octaves) {
+                h += valueNoise(vx, vy, o.spacing, octaveSeed) * o.amplitude;
+                octaveSeed = octaveSeed * 6364136223846793005ULL + 1442695040888963407ULL;
+            }
+            heights_[static_cast<std::size_t>(vy * vw + vx)] = h + desc_.seaLevel;
+        }
+    }
+}
+
+void Map::computeCosts() {
+    const auto cells = static_cast<std::size_t>(desc_.width * desc_.height);
+    landCost_.assign(cells, kBlocked);
+    navalCost_.assign(cells, kBlocked);
+
+    const Fixed shoreMargin = 0.5_fx;
+    const Fixed navalDepth = 1.5_fx;
+    const Fixed maxSlope = 0.7_fx;  // rise over run
+
+    for (std::int32_t y = 0; y < desc_.height; ++y) {
+        for (std::int32_t x = 0; x < desc_.width; ++x) {
+            Fixed h[4] = {vertexHeight(x, y), vertexHeight(x + 1, y), vertexHeight(x, y + 1), vertexHeight(x + 1, y + 1)};
+            Fixed lo = min(min(h[0], h[1]), min(h[2], h[3]));
+            Fixed hi = max(max(h[0], h[1]), max(h[2], h[3]));
+            auto i = static_cast<std::size_t>(y * desc_.width + x);
+
+            if (lo > desc_.seaLevel + shoreMargin) {
+                Fixed slope = (hi - lo) / desc_.cellSize;
+                if (slope <= maxSlope) {
+                    // 10 on flat ground, up to about 38 on the steepest passable slope.
+                    landCost_[i] = static_cast<std::uint8_t>(10 + (slope * 40).toInt());
+                }
+            }
+            if (hi < desc_.seaLevel - navalDepth) {
+                navalCost_[i] = 10;
+            }
+        }
+    }
+}
+
+}  // namespace rts::sim

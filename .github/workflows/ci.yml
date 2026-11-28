@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  # Must match "builtin-baseline" in vcpkg.json.
+  VCPKG_COMMIT: ba33ef1a2fb3c6519e819cd767bb8fd1677f1323
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (MSVC)
+            os: windows-latest
+            preset: windows-release
+            cache: C:\vcpkg-cache
+          - name: Linux (GCC)
+            os: ubuntu-24.04
+            preset: linux-release
+            cache: /home/runner/vcpkg-cache
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ matrix.cache }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config autoconf automake autoconf-archive libtool bison \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxtst-dev libxrender-dev \
+            libxkbcommon-dev libegl-dev python3-jinja2
+
+      - name: Get vcpkg
+        shell: bash
+        run: |
+          git clone https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.cache }}
+          key: vcpkg-${{ matrix.os }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ matrix.os }}-${{ env.VCPKG_COMMIT }}-
+
+      - name: Set up MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DRTS_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Unit and determinism tests
+        run: ctest --preset ${{ matrix.preset }}
+
+      - name: Headless soak test and replay
+        shell: bash
+        run: |
+          BIN=build/${{ matrix.preset }}/bin
+          "$BIN/rts_headless" --ticks 2400 --units 500 --seed 42 --record soak-${{ runner.os }}.rtsreplay
+          "$BIN/rts_headless" --verify soak-${{ runner.os }}.rtsreplay
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-${{ runner.os }}
+          path: soak-${{ runner.os }}.rtsreplay
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: rts-windows
+          path: |
+            build/${{ matrix.preset }}/bin/*.exe
+            build/${{ matrix.preset }}/bin/*.dll
+            build/${{ matrix.preset }}/bin/shaders/*.spv
+
+  cross-platform-determinism:
+    name: Cross-platform determinism
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Windows and Linux replays must be byte-identical
+        run: cmp replay-Windows/soak-Windows.rtsreplay replay-Linux/soak-Linux.rtsreplay

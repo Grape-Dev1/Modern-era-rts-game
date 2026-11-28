@@ -1,0 +1,70 @@
+#pragma once
+
+// Terrain used by the simulation: heights, passability and movement cost per layer.
+
+#include <cstdint>
+#include <vector>
+
+#include "rts/core/fixed.hpp"
+
+namespace rts::sim {
+
+enum class MoveLayer : std::uint8_t { Land = 0, Naval = 1, Air = 2 };
+
+struct CellCoord {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    constexpr bool operator==(const CellCoord&) const = default;
+};
+
+struct MapDesc {
+    std::int32_t width = 256;     // cells
+    std::int32_t height = 256;    // cells
+    Fixed cellSize = 4_fx;        // metres per cell
+    std::uint64_t seed = 1;
+    Fixed seaLevel = 0_fx;
+};
+
+class Map {
+public:
+    // Cost value for a cell that cannot be entered.
+    static constexpr std::uint8_t kBlocked = 0;
+
+    explicit Map(const MapDesc& desc);
+
+    const MapDesc& desc() const { return desc_; }
+    std::int32_t width() const { return desc_.width; }
+    std::int32_t height() const { return desc_.height; }
+    Fixed cellSize() const { return desc_.cellSize; }
+    Fixed worldWidth() const { return desc_.cellSize * desc_.width; }
+    Fixed worldHeight() const { return desc_.cellSize * desc_.height; }
+
+    bool inBounds(CellCoord c) const { return c.x >= 0 && c.y >= 0 && c.x < desc_.width && c.y < desc_.height; }
+    std::int32_t index(CellCoord c) const { return c.y * desc_.width + c.x; }
+    CellCoord cellOf(FVec2 p) const;
+    FVec2 cellCenter(CellCoord c) const;
+    FVec2 clampToMap(FVec2 p) const;
+
+    // Height at grid vertex (0..width, 0..height).
+    Fixed vertexHeight(std::int32_t vx, std::int32_t vy) const;
+    // Bilinear height at a world position.
+    Fixed heightAt(FVec2 p) const;
+
+    // Movement cost for a layer: kBlocked (0) or 1..255, where 10 is flat open ground.
+    std::uint8_t cost(MoveLayer layer, CellCoord c) const;
+    bool passable(MoveLayer layer, CellCoord c) const { return inBounds(c) && cost(layer, c) != kBlocked; }
+    bool passable(MoveLayer layer, FVec2 p) const { return passable(layer, cellOf(p)); }
+
+    const std::vector<Fixed>& vertexHeights() const { return heights_; }
+
+private:
+    void generateHeights();
+    void computeCosts();
+
+    MapDesc desc_;
+    std::vector<Fixed> heights_;            // (width + 1) * (height + 1)
+    std::vector<std::uint8_t> landCost_;    // width * height
+    std::vector<std::uint8_t> navalCost_;   // width * height
+};
+
+}  // namespace rts::sim
