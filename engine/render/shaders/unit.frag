@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(location = 0) in vec3 vNormal;
+layout(location = 1) in vec3 vColor;
+layout(location = 2) in float vSelected;
+layout(location = 3) in vec3 vWorld;
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    vec3 c = shade(vColor, vNormal);
+    c = mix(c, vec3(0.45, 1.0, 0.45), vSelected * 0.45);
+    outColor = vec4(c, 1.0);
+}

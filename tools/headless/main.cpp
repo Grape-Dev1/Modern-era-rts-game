@@ -1,0 +1,85 @@
+// Headless simulation runner: soak tests, benchmarks and replay verification.
+//
+//   rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
+//   rts_headless --verify FILE
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include "rts/core/log.hpp"
+#include "rts/sim/replay.hpp"
+#include "rts/sim/scenario.hpp"
+#include "rts/sim/world.hpp"
+
+using namespace rts;
+using namespace rts::sim;
+
+int main(int argc, char** argv) {
+    log::init();
+    std::uint32_t ticks = 1200;
+    std::uint32_t units = 500;
+    std::uint64_t seed = 1;
+    std::string recordPath, verifyPath;
+
+    for (int i = 1; i < argc; ++i) {
+        auto arg = [&](const char* name) { return std::strcmp(argv[i], name) == 0 && i + 1 < argc; };
+        if (arg("--ticks")) ticks = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (arg("--units")) units = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (arg("--seed")) seed = std::strtoull(argv[++i], nullptr, 10);
+        else if (arg("--record")) recordPath = argv[++i];
+        else if (arg("--verify")) verifyPath = argv[++i];
+        else {
+            std::fprintf(stderr, "usage: %s [--ticks N] [--units N] [--seed S] [--record FILE] | --verify FILE\n", argv[0]);
+            return 2;
+        }
+    }
+
+    if (!verifyPath.empty()) {
+        auto replay = Replay::load(verifyPath);
+        if (!replay) {
+            RTS_ERROR("could not read replay {}", verifyPath);
+            return 1;
+        }
+        VerifyResult r = verifyReplay(*replay);
+        if (!r.ok) {
+            RTS_ERROR("DESYNC at tick {} (of {})", r.firstMismatchTick, replay->checksums.size());
+            return 1;
+        }
+        RTS_INFO("replay OK: {} ticks match", r.ticks);
+        return 0;
+    }
+
+    WorldConfig config;
+    config.seed = seed;
+    config.map.seed = seed;
+    ScenarioDesc scenario{units, seed + 1};
+    World world(config);
+    spawnScenario(world, scenario);
+    ScriptedOrders orders(seed + 2);
+    ReplayRecorder recorder(config, scenario);
+
+    auto start = std::chrono::steady_clock::now();
+    for (std::uint32_t t = 0; t < ticks; ++t) {
+        for (auto& c : orders.generate(world)) {
+            recorder.recordCommand(c);
+            world.schedule(std::move(c));
+        }
+        world.step();
+        recorder.recordTick(world.lastChecksum());
+    }
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+
+    RTS_INFO("{} units x {} ticks in {:.1f} ms ({:.3f} ms/tick), final checksum {:016x}", units * 2, ticks, ms, ms / ticks,
+             world.lastChecksum());
+    if (!recordPath.empty()) {
+        if (!recorder.replay().save(recordPath)) {
+            RTS_ERROR("could not write {}", recordPath);
+            return 1;
+        }
+        RTS_INFO("replay written to {}", recordPath);
+    }
+    return 0;
+}

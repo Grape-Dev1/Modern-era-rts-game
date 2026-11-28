@@ -1,0 +1,82 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+#include "rts/platform/window.hpp"
+#include "rts/render/camera.hpp"
+#include "rts/render/renderer.hpp"
+#include "rts/sim/replay.hpp"
+#include "rts/sim/world.hpp"
+
+namespace rts::game {
+
+struct GameOptions {
+    std::uint32_t unitsPerTeam = 500;
+    std::uint64_t seed = 1;
+    std::string replayPath;       // play back this replay instead of a live match
+    std::string recordPath = "last.rtsreplay";
+    std::string screenshotPath;   // with `frames`: save the last frame and exit
+    std::uint32_t frames = 0;     // 0 = run until closed
+    bool demoOrders = false;      // issue scripted orders for both sides
+    bool vsync = true;
+    bool validation = false;
+    std::string shaderDir;
+};
+
+class Game {
+public:
+    explicit Game(const GameOptions& options);
+    ~Game();
+    int run();
+
+private:
+    // Commands are scheduled this many ticks ahead, as lockstep multiplayer will need.
+    static constexpr std::uint32_t kInputDelayTicks = 2;
+    static constexpr std::uint8_t kLocalPlayer = 0;
+
+    void handleInput(float dt);
+    void handleSelection();
+    void issueMove();
+    void issueStop();
+    void submit(sim::Command command);
+    std::optional<glm::vec3> pickGround(glm::vec2 pixel) const;
+    float terrainHeight(float x, float z) const;
+    void buildFrame(float alpha);
+    void updateTitle(float dt);
+
+    GameOptions options_;
+    platform::Window window_;
+    platform::InputState input_;
+    std::unique_ptr<render::Renderer> renderer_;
+    render::RtsCamera camera_;
+    render::TerrainData terrain_;
+
+    std::unique_ptr<sim::World> world_;
+    std::unique_ptr<sim::ReplayRecorder> recorder_;
+    std::optional<sim::Replay> playback_;
+    std::unique_ptr<sim::ScriptedOrders> demo_;
+
+    std::vector<std::uint32_t> selection_;
+    std::unordered_set<std::uint32_t> selectedSet_;
+    bool dragging_ = false;
+    glm::vec2 dragStart_{};
+    std::optional<glm::vec3> moveMarker_;
+    float moveMarkerTime_ = 0;
+
+    std::vector<render::UnitInstance> instances_;
+    std::vector<render::OverlayRect> overlay_;
+    bool paused_ = false;
+    float time_ = 0;
+    float titleTimer_ = 0;
+    std::uint32_t framesThisSecond_ = 0;
+    float fps_ = 0;
+};
+
+}  // namespace rts::game
