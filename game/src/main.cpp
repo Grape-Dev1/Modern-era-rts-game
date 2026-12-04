@@ -2,6 +2,7 @@
 //
 //   rts_game [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
 //            [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
+//            [--shaders DIR] [--assets DIR] [--no-models]
 
 #include <SDL3/SDL_filesystem.h>
 
@@ -30,18 +31,19 @@ int main(int argc, char** argv) {
         else if (is("--no-vsync")) opt.vsync = false;
         else if (is("--validation")) opt.validation = true;
         else if (is("--shaders")) opt.shaderDir = value();
+        else if (is("--assets")) opt.assetDir = value();
+        else if (is("--no-models")) opt.useModels = false;
         else {
             std::fprintf(stderr,
                          "usage: %s [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
-                         "[--frames N --screenshot FILE.ppm] [--shaders DIR]\n",
+                         "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models]\n",
                          argv[0]);
             return 2;
         }
     }
-    if (opt.shaderDir.empty()) {
-        const char* base = SDL_GetBasePath();
-        opt.shaderDir = std::string(base ? base : "") + "shaders";
-    }
+    const char* base = SDL_GetBasePath();
+    if (opt.shaderDir.empty()) opt.shaderDir = std::string(base ? base : "") + "shaders";
+    if (opt.assetDir.empty()) opt.assetDir = std::string(base ? base : "") + "assets";
     try {
         rts::game::Game game(opt);
         return game.run();

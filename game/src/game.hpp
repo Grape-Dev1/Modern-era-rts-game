@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -28,6 +29,8 @@ struct GameOptions {
     bool vsync = true;
     bool validation = false;
     std::string shaderDir;
+    std::string assetDir;         // folder with models/ (unit .glb files)
+    bool useModels = true;        // false = draw the M1 placeholder boxes
 };
 
 class Game {
@@ -69,6 +72,15 @@ private:
     glm::vec2 dragStart_{};
     std::optional<glm::vec3> moveMarker_;
     float moveMarkerTime_ = 0;
+
+    void loadUnitModels();
+
+    // One optional model per unit kind (infantry, IFV, tank); kinds without one fall back to boxes.
+    static constexpr std::size_t kUnitKinds = 3;
+    std::array<std::optional<render::ModelId>, kUnitKinds> unitModels_{};
+    std::array<std::vector<render::UnitInstance>, kUnitKinds> modelInstances_{};
+    std::vector<render::ModelDraw> modelDraws_;
+    bool showModels_ = true;
 
     std::vector<render::UnitInstance> instances_;
     std::vector<render::OverlayRect> overlay_;

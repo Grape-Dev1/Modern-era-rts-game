@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "rts/assets/model.hpp"
 #include "rts/core/log.hpp"
 #include "rts/sim/scenario.hpp"
 
@@ -32,6 +33,24 @@ glm::vec4 unitColor(sim::TeamId team, std::uint16_t kind) {
         {{0.70f, 0.33f, 0.26f}, {0.62f, 0.28f, 0.22f}, {0.55f, 0.24f, 0.20f}},
     };
     return glm::vec4(teams[team % 2][std::min<std::uint16_t>(kind, 2)], 1.0f);
+}
+
+// Team colours for "team_paint" model materials (player slots 1 and 2 from the art style guide).
+glm::vec4 teamColor(sim::TeamId team) {
+    static const glm::vec3 colors[2] = {{0.16f, 0.36f, 0.90f}, {0.85f, 0.16f, 0.12f}};
+    return glm::vec4(colors[team % 2], 1.0f);
+}
+
+// Models are authored at real size; infantry is drawn larger so soldiers stay readable from the
+// RTS camera (the style guide allows 10-30 percent exaggeration for readability).
+float modelScale(std::uint16_t kind) { return kind == sim::kInfantry ? 1.3f : 1.0f; }
+
+const char* modelFile(std::uint16_t kind) {
+    switch (kind) {
+        case sim::kInfantry: return "models/varkov/rifleman.glb";
+        case sim::kIfv: return "models/varkov/ifv.glb";
+        default: return "models/varkov/mbt_heavy.glb";
+    }
 }
 
 }  // namespace
@@ -72,6 +91,8 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
     terrain_.heights.reserve(map.vertexHeights().size());
     for (Fixed h : map.vertexHeights()) terrain_.heights.push_back(h.toFloat());
     renderer_->setTerrain(terrain_);
+    showModels_ = options.useModels;
+    if (options.useModels) loadUnitModels();
 
     // Start looking at the player's army.
     camera_.focus = {map.worldWidth().toFloat() * 0.25f, map.worldHeight().toFloat() * 0.25f};
@@ -82,6 +103,21 @@ Game::~Game() {
     if (recorder_ && !options_.recordPath.empty()) {
         if (recorder_->replay().save(options_.recordPath))
             RTS_INFO("replay saved to {} ({} ticks)", options_.recordPath, recorder_->replay().checksums.size());
+    }
+}
+
+void Game::loadUnitModels() {
+    std::string dir = options_.assetDir;
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
+    for (std::uint16_t kind = 0; kind < kUnitKinds; ++kind) {
+        std::string path = dir + modelFile(kind);
+        assets::LoadResult r = assets::loadGltf(path);
+        if (!r.model) {
+            RTS_WARN("no model for unit kind {}, drawing boxes ({})", kind, r.error);
+            continue;
+        }
+        unitModels_[kind] = renderer_->addModel(*r.model);
+        RTS_INFO("loaded {} ({} triangles)", path, r.model->triangleCount());
     }
 }
 
@@ -203,6 +239,7 @@ void Game::handleInput(float dt) {
     }
     if (input_.pressed(SDL_SCANCODE_P) || input_.pressed(SDL_SCANCODE_PAUSE)) paused_ = !paused_;
     if (input_.pressed(SDL_SCANCODE_F12)) renderer_->requestScreenshot("screenshot.ppm");
+    if (input_.pressed(SDL_SCANCODE_M)) showModels_ = !showModels_;  // compare models with M1 boxes
     if (input_.pressed(SDL_SCANCODE_S) && !input_.down(SDL_SCANCODE_LCTRL)) issueStop();
 
     // Pan speed grows with height so it feels the same at every zoom level.
@@ -245,6 +282,8 @@ void Game::handleInput(float dt) {
 void Game::buildFrame(float alpha) {
     instances_.clear();
     overlay_.clear();
+    for (auto& v : modelInstances_) v.clear();
+    modelDraws_.clear();
     auto& reg = world_->registry();
     const sim::Map& map = world_->map();
     const sim::FogOfWar& fog = world_->fog();
@@ -258,7 +297,17 @@ void Game::buildFrame(float alpha) {
         float yaw = std::atan2(tr.facing.x.toFloat(), tr.facing.y.toFloat());
         std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
         float sel = selectedSet_.count(sim::World::idOf(e)) ? 1.0f : 0.0f;
-        instances_.push_back({glm::vec4(x, terrainHeight(x, z), z, yaw), glm::vec4(unitSize(kind), sel), unitColor(team, kind)});
+        glm::vec4 posYaw(x, terrainHeight(x, z), z, yaw);
+        if (showModels_ && kind < kUnitKinds && unitModels_[kind]) {
+            float s = modelScale(kind);
+            modelInstances_[kind].push_back({posYaw, glm::vec4(s, s, s, sel), teamColor(team)});
+        } else {
+            instances_.push_back({posYaw, glm::vec4(unitSize(kind), sel), unitColor(team, kind)});
+        }
+    }
+
+    for (std::size_t kind = 0; kind < kUnitKinds; ++kind) {
+        if (unitModels_[kind] && !modelInstances_[kind].empty()) modelDraws_.push_back({*unitModels_[kind], modelInstances_[kind]});
     }
 
     if (dragging_) {
@@ -342,6 +391,7 @@ int Game::run() {
         render::FrameParams fp;
         fp.camera = &camera_;
         fp.units = instances_;
+        fp.models = modelDraws_;
         fp.overlay = overlay_;
         fp.timeSeconds = time_;
         renderer_->render(fp);

@@ -8,6 +8,8 @@ rts_compile_shaders(rts_shaders
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.frag
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/unit.vert
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/unit.frag
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/model.vert
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/model.frag
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.vert
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.frag
     INCLUDES
@@ -25,7 +27,7 @@ add_dependencies(rts_render rts_shaders)
 target_include_directories(rts_render PUBLIC include)
 target_compile_definitions(rts_render PRIVATE VK_NO_PROTOTYPES)
 target_link_libraries(rts_render
-    PUBLIC rts::core rts::platform glm::glm
+    PUBLIC rts::core rts::platform rts::assets glm::glm
     PRIVATE SDL3::SDL3 Vulkan::Headers volk::volk_headers vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator)
 rts_set_warnings(rts_render)
 # Third-party headers (VMA in particular) trip strict warnings; keep them out of our flags.
