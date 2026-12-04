@@ -17,11 +17,16 @@ The full checklist is in the art style guide (the "Blender export checklist" sec
 
 ## Placeholders
 
-`models/varkov/*.glb` are generated stand-ins. Rebuild them with:
+`models/varkov/*.glb` are generated stand-ins (bevelled armour, ERA, stowage, procedurally painted
+512 px camo / track / fabric textures and baked mud and shading in vertex colours). Rebuild them with:
 
 ```
+pip install numpy
 python3 tools/models/make_placeholder_models.py
 ```
+
+Vertex colours (glTF `COLOR_0`) are supported: RGB multiplies the base colour (use it for mud and
+grime), alpha is ambient occlusion. In Blender, a colour attribute named `Col` exports as `COLOR_0`.
 
 ## Third-party assets
 

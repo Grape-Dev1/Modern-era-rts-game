@@ -19,6 +19,7 @@ layout(location = 2) in vec4 vTangent;
 layout(location = 3) in vec2 vUV;
 layout(location = 4) in vec3 vTeam;
 layout(location = 5) in float vSelected;
+layout(location = 6) in vec4 vColor;
 layout(location = 0) out vec4 outColor;
 
 const float PI = 3.14159265;
@@ -55,6 +56,9 @@ void main() {
     if (mat.flags.y != 0u && base.a < mat.params.w) discard;
     vec3 albedo = base.rgb;
     if (mat.flags.x != 0u) albedo *= vTeam;
+    // Vertex colour carries baked grime (rgb) and ambient occlusion (a).
+    albedo *= vColor.rgb;
+    float occlusion = vColor.a;
 
     vec4 mr = texture(metalRoughTex, vUV);
     float metallic = clamp(mat.params.x * mr.b, 0.0, 1.0);
@@ -82,19 +86,19 @@ void main() {
     vec3 diffuseColor = albedo * (1.0 - metallic);
     float a = roughness * roughness;
 
-    // Same sun and sky colours as the terrain, so models sit in the scene.
-    vec3 sunColor = vec3(1.0, 0.96, 0.88) * 0.85;
-    vec3 skyColor = vec3(0.55, 0.62, 0.72) * 0.30;
-    vec3 groundColor = vec3(0.30, 0.28, 0.22) * 0.30;
-
+    // Same sun and sky as the terrain (common.glsl), so models sit in the scene.
+    float shadow = sunShadow(vWorld, normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0));
     vec3 F = fresnelSchlick(VdotH, f0);
     vec3 specular = F * distributionGGX(NdotH, a) * visibilitySmithGGX(NdotV, NdotL, a);
-    vec3 direct = (diffuseColor * (1.0 - F) + PI * specular) * sunColor * NdotL;
+    vec3 direct = (diffuseColor * (1.0 - F) + PI * specular) * kSunColor * NdotL * shadow;
 
-    vec3 ambientLight = mix(groundColor, skyColor, N.y * 0.5 + 0.5);
-    vec3 ambient = diffuseColor * ambientLight + envBRDFApprox(f0, roughness, NdotV) * skyColor * 1.5;
+    vec3 ambientLight = mix(kGroundBounce, kSkyColor, N.y * 0.5 + 0.5);
+    // Reflected sky: brighter toward the horizon (Fresnel), dimmed in occluded creases.
+    vec3 R = reflect(-V, N);
+    vec3 skyReflection = mix(kGroundBounce, kSkyColor * 1.3, smoothstep(-0.2, 0.4, R.y));
+    vec3 ambient = (diffuseColor * ambientLight + envBRDFApprox(f0, roughness, NdotV) * skyReflection) * occlusion;
 
-    vec3 c = direct + ambient;
+    vec3 c = applyHaze(toneMap(direct + ambient), vWorld);
     c = mix(c, vec3(0.45, 1.0, 0.45), vSelected * 0.35);
     outColor = vec4(c, 1.0);
 }

@@ -190,12 +190,14 @@ private:
         const cgltf_accessor* nrm = nullptr;
         const cgltf_accessor* uv = nullptr;
         const cgltf_accessor* tan = nullptr;
+        const cgltf_accessor* col = nullptr;
         for (cgltf_size i = 0; i < prim.attributes_count; ++i) {
             const auto& a = prim.attributes[i];
             if (a.type == cgltf_attribute_type_position) pos = a.data;
             else if (a.type == cgltf_attribute_type_normal) nrm = a.data;
             else if (a.type == cgltf_attribute_type_texcoord && a.index == 0) uv = a.data;
             else if (a.type == cgltf_attribute_type_tangent) tan = a.data;
+            else if (a.type == cgltf_attribute_type_color && a.index == 0) col = a.data;
         }
         if (!pos) return;
 
@@ -204,6 +206,7 @@ private:
         const glm::mat3 linear{world};
         for (cgltf_size v = 0; v < pos->count; ++v) {
             Vertex out{};
+            out.color = glm::vec4(1.0f);
             float tmp[4] = {0, 0, 0, 1};
             cgltf_accessor_read_float(pos, v, tmp, 3);
             out.position = glm::vec3(world * glm::vec4(tmp[0], tmp[1], tmp[2], 1.0f));
@@ -211,6 +214,11 @@ private:
             if (uv && cgltf_accessor_read_float(uv, v, tmp, 2)) out.uv = {tmp[0], tmp[1]};
             if (tan && cgltf_accessor_read_float(tan, v, tmp, 4)) {
                 out.tangent = glm::vec4(glm::normalize(linear * glm::vec3(tmp[0], tmp[1], tmp[2])), tmp[3]);
+            }
+            if (col) {
+                float c[4] = {1, 1, 1, 1};
+                cgltf_accessor_read_float(col, v, c, cgltf_num_components(col->type));
+                out.color = {c[0], c[1], c[2], c[3]};
             }
             model_.vertices.push_back(out);
         }

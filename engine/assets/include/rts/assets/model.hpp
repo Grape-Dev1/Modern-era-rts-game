@@ -22,8 +22,9 @@ struct Vertex {
     glm::vec3 normal;
     glm::vec2 uv;
     glm::vec4 tangent;  // xyz = tangent, w = bitangent sign
+    glm::vec4 color;    // glTF COLOR_0 (linear), multiplies base colour; used for baked dirt and occlusion
 };
-static_assert(sizeof(Vertex) == 48, "Vertex layout is shared with the GPU vertex input");
+static_assert(sizeof(Vertex) == 64, "Vertex layout is shared with the GPU vertex input");
 
 // Always RGBA8 after decoding.
 struct TextureData {

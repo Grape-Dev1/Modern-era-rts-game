@@ -76,7 +76,7 @@ rebuild (or just copy it next to the game into `assets/models/...`):
 | Infantry fighting vehicle | `assets/models/varkov/ifv.glb` |
 | Tank | `assets/models/varkov/mbt_heavy.glb` |
 
-The current files are simple placeholders made by `tools/models/make_placeholder_models.py`. A missing
+The current files are detailed stand-ins made by `tools/models/make_placeholder_models.py` (needs numpy). A missing
 or broken file is reported in the log and that unit falls back to a box. See `assets/README.md`.
 
 ## Layout
@@ -86,7 +86,7 @@ engine/core      fixed-point math, deterministic RNG, hashing, logging
 engine/sim       ECS world, map, flow fields, fog of war, commands, replays (no graphics)
 engine/platform  SDL3 window and input
 engine/assets    glTF (.glb) model loading into plain CPU data (no graphics)
-engine/render    Vulkan renderer, camera, GLSL shaders (PBR shading for models)
+engine/render    Vulkan renderer, camera, GLSL shaders (PBR models, sun shadows, 4x MSAA, filmic tone mapping)
 assets/          models and textures, copied next to the game on every build
 tools/models     script that generates the placeholder unit models
 game/            the prototype client: camera control, selection, orders

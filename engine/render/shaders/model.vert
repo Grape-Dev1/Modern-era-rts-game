@@ -7,6 +7,7 @@ layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 layout(location = 3) in vec4 inTangent;
+layout(location = 7) in vec4 inColor;    // baked dirt / occlusion (glTF COLOR_0), white if absent
 // Per instance (render::UnitInstance)
 layout(location = 4) in vec4 iPosYaw;    // xyz = world position of the base, w = yaw (radians)
 layout(location = 5) in vec4 iScaleSel;  // xyz = scale, w = selected (0 or 1)
@@ -18,6 +19,7 @@ layout(location = 2) out vec4 vTangent;
 layout(location = 3) out vec2 vUV;
 layout(location = 4) out vec3 vTeam;
 layout(location = 5) out float vSelected;
+layout(location = 6) out vec4 vColor;
 
 void main() {
     float c = cos(iPosYaw.w), s = sin(iPosYaw.w);
@@ -30,5 +32,6 @@ void main() {
     vUV = inUV;
     vTeam = iColor.rgb;
     vSelected = iScaleSel.w;
+    vColor = inColor;
     gl_Position = pc.viewProj * vec4(world, 1.0);
 }

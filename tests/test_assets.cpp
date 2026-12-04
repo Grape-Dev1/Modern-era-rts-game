@@ -78,9 +78,18 @@ TEST_CASE("placeholder unit models load with textures and attachment points") {
         bool hasTeam = false;
         for (const auto& mat : m.materials) hasTeam = hasTeam || mat.teamColor;
         CHECK(hasTeam);
-        REQUIRE(m.textures.size() == 2);
-        CHECK(m.textures[0].srgb);       // camo base colour
-        CHECK_FALSE(m.textures[1].srgb); // normal map
-        CHECK(m.textures[0].rgba.size() == std::size_t{m.textures[0].width} * m.textures[0].height * 4);
+        CHECK(m.textures.size() >= 3);
+        for (const auto& mat : m.materials) {
+            // Colour textures are sRGB, data textures (normals, roughness/metal) are linear.
+            if (mat.baseColorTexture >= 0) CHECK(m.textures[static_cast<std::size_t>(mat.baseColorTexture)].srgb);
+            if (mat.normalTexture >= 0) CHECK_FALSE(m.textures[static_cast<std::size_t>(mat.normalTexture)].srgb);
+            if (mat.metallicRoughnessTexture >= 0) CHECK_FALSE(m.textures[static_cast<std::size_t>(mat.metallicRoughnessTexture)].srgb);
+        }
+        for (const auto& t : m.textures) CHECK(t.rgba.size() == std::size_t{t.width} * t.height * 4);
+        // Baked weathering: vertex colours are present and not all white.
+        bool weathered = false;
+        for (const auto& v : m.vertices) weathered = weathered || v.color.a < 0.99f;
+        CHECK(weathered);
+        MESSAGE(std::string(name) << ": " << m.triangleCount() << " triangles");
     }
 }
