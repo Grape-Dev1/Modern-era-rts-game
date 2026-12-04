@@ -87,6 +87,7 @@ jobs:
             build/${{ matrix.preset }}/bin/*.exe
             build/${{ matrix.preset }}/bin/*.dll
             build/${{ matrix.preset }}/bin/shaders/*.spv
+            build/${{ matrix.preset }}/bin/assets/
 
   cross-platform-determinism:
     name: Cross-platform determinism

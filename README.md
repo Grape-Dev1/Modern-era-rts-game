@@ -46,12 +46,14 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | R / F, middle-drag | Tilt between angled side view and top-down |
 | P | Pause |
 | F12 | Screenshot (`screenshot.ppm`) |
+| M | Switch between 3D models and the old placeholder boxes |
 
 ## Command line
 
 ```
 rts_game [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
          [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
+         [--assets DIR] [--no-models]
 
 rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
 rts_headless --verify FILE
@@ -62,13 +64,31 @@ rts_headless --verify FILE
 - Every match is recorded to `last.rtsreplay`. `rts_game --replay last.rtsreplay` plays it back, and
   `rts_headless --verify last.rtsreplay` re-simulates it and checks every tick's checksum.
 
+## Art and models
+
+Units are drawn from glTF binary files (`.glb`) in `assets/models/`. To try your own model, export it
+from Blender following the checklist in the art style guide, save it over one of these files, and
+rebuild (or just copy it next to the game into `assets/models/...`):
+
+| Unit | File |
+| --- | --- |
+| Infantry | `assets/models/varkov/rifleman.glb` |
+| Infantry fighting vehicle | `assets/models/varkov/ifv.glb` |
+| Tank | `assets/models/varkov/mbt_heavy.glb` |
+
+The current files are simple placeholders made by `tools/models/make_placeholder_models.py`. A missing
+or broken file is reported in the log and that unit falls back to a box. See `assets/README.md`.
+
 ## Layout
 
 ```
 engine/core      fixed-point math, deterministic RNG, hashing, logging
 engine/sim       ECS world, map, flow fields, fog of war, commands, replays (no graphics)
 engine/platform  SDL3 window and input
-engine/render    Vulkan renderer, camera, GLSL shaders
+engine/assets    glTF (.glb) model loading into plain CPU data (no graphics)
+engine/render    Vulkan renderer, camera, GLSL shaders (PBR shading for models)
+assets/          models and textures, copied next to the game on every build
+tools/models     script that generates the placeholder unit models
 game/            the prototype client: camera control, selection, orders
 tools/headless   simulation runner for soak tests, benchmarks and replay checks
 tests/           unit and determinism tests (doctest)

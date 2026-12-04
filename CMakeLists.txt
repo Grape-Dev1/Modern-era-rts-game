@@ -30,9 +30,14 @@ endif()
 
 find_package(EnTT CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(glm CONFIG REQUIRED)
+# Single-header libraries for glTF models and their PNG/JPEG textures.
+find_path(RTS_CGLTF_INCLUDE_DIR cgltf.h REQUIRED)
+find_path(RTS_STB_INCLUDE_DIR stb_image.h REQUIRED)
 
 add_subdirectory(engine/core)
 add_subdirectory(engine/sim)
+add_subdirectory(engine/assets)
 add_subdirectory(tools/headless)
 
 if(RTS_BUILD_CLIENT)
@@ -41,7 +46,6 @@ if(RTS_BUILD_CLIENT)
     find_package(volk CONFIG REQUIRED)
     find_package(vk-bootstrap CONFIG REQUIRED)
     find_package(VulkanMemoryAllocator CONFIG REQUIRED)
-    find_package(glm CONFIG REQUIRED)
     include(RtsShaders)
 
     add_subdirectory(engine/platform)

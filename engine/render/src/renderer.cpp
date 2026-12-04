@@ -13,6 +13,7 @@
 #include <fstream>
 #include <stdexcept>
 
+#include "rts/assets/model.hpp"
 #include "rts/core/log.hpp"
 #include "rts/platform/window.hpp"
 
@@ -37,6 +38,7 @@ struct PushConstants {
     glm::mat4 viewProj;
     glm::vec4 mapSize;
     glm::vec4 sunDir;
+    glm::vec4 cameraPos;
 };
 static_assert(sizeof(PushConstants) <= 128, "push constants must fit the guaranteed minimum");
 
@@ -52,6 +54,22 @@ struct Image {
     VmaAllocation alloc = nullptr;
     VkImageView view = VK_NULL_HANDLE;
     VkExtent2D extent{};
+    std::uint32_t mipLevels = 1;
+};
+
+// Matches `Material` in model.frag (std140).
+struct MaterialUniform {
+    glm::vec4 baseColorFactor;
+    glm::vec4 params;  // metallic, roughness, normal scale, alpha cutoff
+    glm::uvec4 flags;  // team colour, alpha mask, has normal map
+};
+
+struct GpuModel {
+    Buffer vbo, ibo, materials;
+    std::vector<assets::MeshPart> parts;
+    std::vector<Image> textures;
+    std::vector<VkDescriptorSet> materialSets;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
 };
 
 struct TerrainVertex {
@@ -135,6 +153,9 @@ struct Renderer::Impl {
     VkQueue queue = VK_NULL_HANDLE;
     std::uint32_t queueFamily = 0;
     VmaAllocator allocator = nullptr;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkDeviceSize uniformAlign = 256;
+    float maxAnisotropy = 1.0f;
     std::string gpuName;
 
     std::vector<VkImage> swapImages;
@@ -161,6 +182,14 @@ struct Renderer::Impl {
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline terrainPipe = VK_NULL_HANDLE, waterPipe = VK_NULL_HANDLE, unitPipe = VK_NULL_HANDLE, overlayPipe = VK_NULL_HANDLE;
 
+    // glTF models: set 1 holds one material (three textures + parameters).
+    VkDescriptorSetLayout materialLayout = VK_NULL_HANDLE;
+    VkPipelineLayout modelPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline modelPipe = VK_NULL_HANDLE;
+    VkSampler materialSampler = VK_NULL_HANDLE;
+    Image whiteTexture, flatNormalTexture;
+    std::vector<GpuModel> models;
+
     Buffer terrainVbo, terrainIbo, waterVbo, cubeVbo, cubeIbo;
     std::uint32_t terrainIndexCount = 0, cubeIndexCount = 0;
     glm::vec2 mapSize{1024.0f, 1024.0f};
@@ -176,6 +205,7 @@ struct Renderer::Impl {
         initFog(64, 64);
         initPipelines();
         initCube();
+        initMaterials();
     }
 
     ~Impl() {
@@ -190,6 +220,20 @@ struct Renderer::Impl {
         destroyBuffer(cubeVbo);
         destroyBuffer(cubeIbo);
         destroyBuffer(screenshotBuffer);
+        for (auto& m : models) {
+            destroyBuffer(m.vbo);
+            destroyBuffer(m.ibo);
+            destroyBuffer(m.materials);
+            for (auto& t : m.textures) destroyImage(t);
+            if (m.pool) vkDestroyDescriptorPool(device, m.pool, nullptr);
+        }
+        models.clear();
+        destroyImage(whiteTexture);
+        destroyImage(flatNormalTexture);
+        if (materialSampler) vkDestroySampler(device, materialSampler, nullptr);
+        if (modelPipe) vkDestroyPipeline(device, modelPipe, nullptr);
+        if (modelPipelineLayout) vkDestroyPipelineLayout(device, modelPipelineLayout, nullptr);
+        if (materialLayout) vkDestroyDescriptorSetLayout(device, materialLayout, nullptr);
         for (auto& f : frames) {
             destroyBuffer(f.instances);
             destroyBuffer(f.overlay);
@@ -236,6 +280,12 @@ struct Renderer::Impl {
         auto phys = unwrap(selector.set_surface(surface).set_minimum_version(1, 3).set_required_features_13(f13).select(),
                            "find a Vulkan 1.3 GPU");
         gpuName = phys.name;
+        // Anisotropic filtering keeps ground-level textures sharp at the RTS camera's grazing angles.
+        VkPhysicalDeviceFeatures optional{};
+        optional.samplerAnisotropy = VK_TRUE;
+        if (phys.enable_features_if_present(optional)) maxAnisotropy = std::min(8.0f, phys.properties.limits.maxSamplerAnisotropy);
+        uniformAlign = std::max<VkDeviceSize>(phys.properties.limits.minUniformBufferOffsetAlignment, 16);
+        physicalDevice = phys.physical_device;
 
         vkbDevice = unwrap(vkb::DeviceBuilder(phys).build(), "create Vulkan device");
         device = vkbDevice.device;
@@ -534,6 +584,7 @@ struct Renderer::Impl {
         bool depthTest = true;
         bool depthWrite = true;
         bool blend = false;
+        VkPipelineLayout layout = VK_NULL_HANDLE;  // default: the shared layout (set 0 = fog)
     };
 
     VkPipeline createPipeline(const PipelineDesc& d) {
@@ -601,7 +652,7 @@ struct Renderer::Impl {
         pi.pDepthStencilState = &ds;
         pi.pColorBlendState = &cbs;
         pi.pDynamicState = &dsi;
-        pi.layout = pipelineLayout;
+        pi.layout = d.layout ? d.layout : pipelineLayout;
         VkPipeline p;
         check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pi, nullptr, &p), "vkCreateGraphicsPipelines");
         vkDestroyShaderModule(device, vs, nullptr);
@@ -634,6 +685,201 @@ struct Renderer::Impl {
         overlayPipe = createPipeline({"overlay.vert", "overlay.frag",
                                       {{0, sizeof(OverlayVertex), perVertex}},
                                       {{0, 0, vec2, 0}, {1, 0, vec4, 8}}, false, false, true});
+
+        VkDescriptorSetLayoutBinding mb[4]{};
+        for (std::uint32_t i = 0; i < 3; ++i) mb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        mb[3] = {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo mli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        mli.bindingCount = 4;
+        mli.pBindings = mb;
+        check(vkCreateDescriptorSetLayout(device, &mli, nullptr, &materialLayout), "vkCreateDescriptorSetLayout");
+        VkDescriptorSetLayout sets[2] = {setLayout, materialLayout};
+        VkPipelineLayoutCreateInfo mpl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        mpl.setLayoutCount = 2;
+        mpl.pSetLayouts = sets;
+        mpl.pushConstantRangeCount = 1;
+        mpl.pPushConstantRanges = &pr;
+        check(vkCreatePipelineLayout(device, &mpl, nullptr, &modelPipelineLayout), "vkCreatePipelineLayout");
+
+        static_assert(sizeof(assets::Vertex) == 48);
+        PipelineDesc md{"model.vert", "model.frag",
+                        {{0, sizeof(assets::Vertex), perVertex}, {1, sizeof(UnitInstance), perInstance}},
+                        {{0, 0, vec3, 0}, {1, 0, vec3, 12}, {2, 0, vec2, 24}, {3, 0, vec4, 32},
+                         {4, 1, vec4, 0}, {5, 1, vec4, 16}, {6, 1, vec4, 32}}};
+        md.layout = modelPipelineLayout;
+        modelPipe = createPipeline(md);
+    }
+
+    // ---------------------------------------------------------------- models
+
+    void initMaterials() {
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = VK_FILTER_LINEAR;
+        si.minFilter = VK_FILTER_LINEAR;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        si.maxLod = VK_LOD_CLAMP_NONE;
+        si.anisotropyEnable = maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
+        si.maxAnisotropy = maxAnisotropy;
+        check(vkCreateSampler(device, &si, nullptr, &materialSampler), "vkCreateSampler");
+
+        assets::TextureData white{1, 1, true, {255, 255, 255, 255}};
+        assets::TextureData flat{1, 1, false, {128, 128, 255, 255}};
+        whiteTexture = createTexture(white);
+        flatNormalTexture = createTexture(flat);
+    }
+
+    // Uploads RGBA8 pixels and builds the full mip chain on the GPU, so distant units do not shimmer.
+    Image createTexture(const assets::TextureData& tex) {
+        VkFormat format = tex.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &fp);
+        bool canBlit = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) &&
+                       (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+                       (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+        std::uint32_t mips = 1;
+        if (canBlit) {
+            for (std::uint32_t s = std::max(tex.width, tex.height); s > 1; s /= 2) ++mips;
+        }
+
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = format;
+        ii.extent = {tex.width, tex.height, 1};
+        ii.mipLevels = mips;
+        ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        Image img;
+        img.extent = {tex.width, tex.height};
+        img.mipLevels = mips;
+        check(vmaCreateImage(allocator, &ii, &ai, &img.image, &img.alloc, nullptr), "vmaCreateImage");
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = img.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
+        check(vkCreateImageView(device, &vi, nullptr, &img.view), "vkCreateImageView");
+
+        Buffer staging = createHostBuffer(tex.rgba.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        std::memcpy(staging.mapped, tex.rgba.data(), tex.rgba.size());
+        vmaFlushAllocation(allocator, staging.alloc, 0, VK_WHOLE_SIZE);
+
+        immediateSubmit([&](VkCommandBuffer cmd) {
+            auto barrier = [&](std::uint32_t mip, std::uint32_t count, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
+                               VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+                VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                b.srcStageMask = srcStage;
+                b.srcAccessMask = srcAccess;
+                b.dstStageMask = dstStage;
+                b.dstAccessMask = dstAccess;
+                b.oldLayout = from;
+                b.newLayout = to;
+                b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = img.image;
+                b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, count, 0, 1};
+                VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dep.imageMemoryBarrierCount = 1;
+                dep.pImageMemoryBarriers = &b;
+                vkCmdPipelineBarrier2(cmd, &dep);
+            };
+            barrier(0, mips, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                    VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {tex.width, tex.height, 1};
+            vkCmdCopyBufferToImage(cmd, staging.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+            auto w = static_cast<std::int32_t>(tex.width), h = static_cast<std::int32_t>(tex.height);
+            for (std::uint32_t m = 1; m < mips; ++m) {
+                barrier(m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                VkImageBlit blit{};
+                blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 0, 1};
+                blit.srcOffsets[1] = {w, h, 1};
+                w = std::max(w / 2, 1);
+                h = std::max(h / 2, 1);
+                blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+                blit.dstOffsets[1] = {w, h, 1};
+                vkCmdBlitImage(cmd, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                               VK_FILTER_LINEAR);
+                barrier(m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
+            barrier(mips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        });
+        vmaDestroyBuffer(allocator, staging.buffer, staging.alloc);
+        return img;
+    }
+
+    ModelId addModel(const assets::ModelData& data) {
+        if (data.vertices.empty() || data.indices.empty()) throw std::runtime_error("addModel: model has no geometry");
+        GpuModel m;
+        m.vbo = createDeviceBuffer(data.vertices.data(), data.vertices.size() * sizeof(assets::Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        m.ibo = createDeviceBuffer(data.indices.data(), data.indices.size() * sizeof(std::uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        m.parts = data.parts;
+        for (const auto& t : data.textures) m.textures.push_back(createTexture(t));
+
+        const auto materialCount = static_cast<std::uint32_t>(data.materials.size());
+        const VkDeviceSize stride = (sizeof(MaterialUniform) + uniformAlign - 1) / uniformAlign * uniformAlign;
+        m.materials = createHostBuffer(stride * materialCount, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+
+        VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * materialCount},
+                                         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, materialCount}};
+        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pi.maxSets = materialCount;
+        pi.poolSizeCount = 2;
+        pi.pPoolSizes = sizes;
+        check(vkCreateDescriptorPool(device, &pi, nullptr, &m.pool), "vkCreateDescriptorPool");
+        std::vector<VkDescriptorSetLayout> layouts(materialCount, materialLayout);
+        m.materialSets.resize(materialCount);
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = m.pool;
+        ai.descriptorSetCount = materialCount;
+        ai.pSetLayouts = layouts.data();
+        check(vkAllocateDescriptorSets(device, &ai, m.materialSets.data()), "vkAllocateDescriptorSets");
+
+        auto view = [&](std::int32_t index, const Image& fallback) {
+            return index >= 0 && static_cast<std::size_t>(index) < m.textures.size() ? m.textures[static_cast<std::size_t>(index)].view : fallback.view;
+        };
+        for (std::uint32_t i = 0; i < materialCount; ++i) {
+            const assets::MaterialData& md = data.materials[i];
+            MaterialUniform u{};
+            u.baseColorFactor = md.baseColorFactor;
+            u.params = {md.metallicFactor, md.roughnessFactor, md.normalScale, md.alphaCutoff};
+            u.flags = {md.teamColor ? 1u : 0u, md.alphaMode == assets::AlphaMode::Mask ? 1u : 0u, md.normalTexture >= 0 ? 1u : 0u, 0u};
+            std::memcpy(static_cast<std::uint8_t*>(m.materials.mapped) + stride * i, &u, sizeof(u));
+
+            VkDescriptorImageInfo images[3] = {
+                {materialSampler, view(md.baseColorTexture, whiteTexture), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {materialSampler, view(md.metallicRoughnessTexture, whiteTexture), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {materialSampler, view(md.normalTexture, flatNormalTexture), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            };
+            VkDescriptorBufferInfo ubo{m.materials.buffer, stride * i, sizeof(MaterialUniform)};
+            VkWriteDescriptorSet writes[2]{};
+            writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[0].dstSet = m.materialSets[i];
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 3;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[0].pImageInfo = images;
+            writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[1].dstSet = m.materialSets[i];
+            writes[1].dstBinding = 3;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[1].pBufferInfo = &ubo;
+            vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        }
+        vmaFlushAllocation(allocator, m.materials.alloc, 0, VK_WHOLE_SIZE);
+
+        models.push_back(std::move(m));
+        RTS_INFO("model uploaded: {} triangles, {} materials, {} textures", data.triangleCount(), materialCount, data.textures.size());
+        return static_cast<ModelId>(models.size() - 1);
     }
 
     void initCube() {
@@ -734,8 +980,24 @@ struct Renderer::Impl {
         check(vkResetCommandPool(device, f.pool, 0), "vkResetCommandPool");
 
         // Per-frame data.
+        // Boxes first, then each model's instances, all in one instance buffer.
         auto unitCount = static_cast<std::uint32_t>(std::min<std::size_t>(fp.units.size(), kMaxUnits));
-        if (unitCount) std::memcpy(f.instances.mapped, fp.units.data(), unitCount * sizeof(UnitInstance));
+        auto* instanceDst = static_cast<UnitInstance*>(f.instances.mapped);
+        if (unitCount) std::memcpy(instanceDst, fp.units.data(), unitCount * sizeof(UnitInstance));
+        struct ModelBatch {
+            const GpuModel* model;
+            std::uint32_t first, count;
+        };
+        std::vector<ModelBatch> modelBatches;
+        std::uint32_t instanceCount = unitCount;
+        for (const ModelDraw& d : fp.models) {
+            if (d.model >= models.size() || d.instances.empty()) continue;
+            auto n = static_cast<std::uint32_t>(std::min<std::size_t>(d.instances.size(), kMaxUnits - instanceCount));
+            if (n == 0) break;
+            std::memcpy(instanceDst + instanceCount, d.instances.data(), n * sizeof(UnitInstance));
+            modelBatches.push_back({&models[d.model], instanceCount, n});
+            instanceCount += n;
+        }
         vmaFlushAllocation(allocator, f.instances.alloc, 0, VK_WHOLE_SIZE);
 
         glm::vec2 vp{static_cast<float>(swapExtent.width), static_cast<float>(swapExtent.height)};
@@ -814,6 +1076,7 @@ struct Renderer::Impl {
         pc.viewProj = fp.camera ? fp.camera->viewProj(vp.x / vp.y) : glm::mat4(1.0f);
         pc.mapSize = {mapSize.x, mapSize.y, seaLevel, fp.timeSeconds};
         pc.sunDir = glm::vec4(glm::normalize(glm::vec3(0.45f, 0.8f, 0.3f)), 0.0f);
+        pc.cameraPos = fp.camera ? glm::vec4(fp.camera->eye(), 1.0f) : glm::vec4(0.0f);
         vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 
         VkDeviceSize zero = 0;
@@ -830,6 +1093,22 @@ struct Renderer::Impl {
             vkCmdBindVertexBuffers(cmd, 0, 2, bufs, offs);
             vkCmdBindIndexBuffer(cmd, cubeIbo.buffer, 0, VK_INDEX_TYPE_UINT16);
             vkCmdDrawIndexed(cmd, cubeIndexCount, unitCount, 0, 0, 0);
+        }
+        if (!modelBatches.empty()) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout, 0, 1, &descSet, 0, nullptr);
+            vkCmdPushConstants(cmd, modelPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            for (const ModelBatch& b : modelBatches) {
+                VkBuffer bufs[2] = {b.model->vbo.buffer, f.instances.buffer};
+                VkDeviceSize offs[2] = {0, 0};
+                vkCmdBindVertexBuffers(cmd, 0, 2, bufs, offs);
+                vkCmdBindIndexBuffer(cmd, b.model->ibo.buffer, 0, VK_INDEX_TYPE_UINT32);
+                for (const assets::MeshPart& part : b.model->parts) {
+                    VkDescriptorSet set = b.model->materialSets[std::min<std::size_t>(part.material, b.model->materialSets.size() - 1)];
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout, 1, 1, &set, 0, nullptr);
+                    vkCmdDrawIndexed(cmd, part.indexCount, b.count, part.firstIndex, 0, b.first);
+                }
+            }
         }
         if (waterVbo.buffer) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPipe);
@@ -924,6 +1203,7 @@ Renderer::Renderer(platform::Window& window, const RendererOptions& options) : i
 Renderer::~Renderer() = default;
 
 void Renderer::setTerrain(const TerrainData& terrain) { impl_->setTerrain(terrain); }
+ModelId Renderer::addModel(const assets::ModelData& model) { return impl_->addModel(model); }
 void Renderer::updateFog(std::span<const std::uint8_t> grid, std::int32_t width, std::int32_t height) { impl_->updateFog(grid, width, height); }
 bool Renderer::render(const FrameParams& frame) { return impl_->render(frame); }
 void Renderer::requestScreenshot(const std::string& path) { impl_->screenshotPath = path; }

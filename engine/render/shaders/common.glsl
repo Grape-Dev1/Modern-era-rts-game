@@ -3,6 +3,7 @@ layout(push_constant) uniform Push {
     mat4 viewProj;
     vec4 mapSize;     // x = world width (m), y = world height (m), z = sea level (m), w = time (s)
     vec4 sunDir;      // xyz = direction toward the sun
+    vec4 cameraPos;   // xyz = camera position in world space
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2D fogTex;

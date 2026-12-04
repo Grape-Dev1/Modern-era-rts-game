@@ -20,6 +20,8 @@
     "vulkan-memory-allocator",
     "entt",
     "glm",
+    "cgltf",
+    "stb",
     "spdlog",
     "doctest",
     {
