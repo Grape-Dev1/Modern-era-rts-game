@@ -3,7 +3,7 @@ add_executable(rts_game
     src/hud.cpp
     src/main.cpp
 )
-target_link_libraries(rts_game PRIVATE rts::sim rts::render rts::assets rts::platform SDL3::SDL3)
+target_link_libraries(rts_game PRIVATE rts::sim rts::net rts::render rts::assets rts::platform SDL3::SDL3)
 rts_set_warnings(rts_game)
 # Models and textures live in the repository's assets/ folder; copy them next to the executable on
 # every build, so an edited .glb shows up without touching any code.

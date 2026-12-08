@@ -38,6 +38,7 @@ find_path(RTS_STB_INCLUDE_DIR stb_image.h REQUIRED)
 add_subdirectory(engine/core)
 add_subdirectory(engine/sim)
 add_subdirectory(engine/assets)
+add_subdirectory(engine/net)
 add_subdirectory(tools/headless)
 
 if(RTS_BUILD_CLIENT)

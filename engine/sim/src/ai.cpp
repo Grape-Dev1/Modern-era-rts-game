@@ -100,7 +100,21 @@ AiDifficulty World::computerDifficulty(TeamId team) const {
 
 void World::issue(Command c) {
     c.tick = tick_ + 1;
+    if (commandSink_) {
+        commandSink_->push_back(std::move(c));
+        return;
+    }
     schedule(std::move(c));
+}
+
+std::vector<Command> World::botThink(AiBrain& brain) {
+    std::vector<Command> out;
+    if (tick_ < brain.nextThink || players_[brain.team % kMaxTeams].defeated || winner_ != kNoWinner) return out;
+    brain.nextThink = tick_ + tuning(brain.difficulty).thinkTicks;
+    commandSink_ = &out;
+    think(brain);
+    commandSink_ = nullptr;
+    return out;
 }
 
 void World::aiSystem() {

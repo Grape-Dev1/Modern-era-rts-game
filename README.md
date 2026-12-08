@@ -56,6 +56,33 @@ It runs inside the deterministic simulation, so replays reproduce it exactly. CI
 Hard-vs-Hard match on Windows and Linux and checks both replays are byte-identical. Lua scripting
 for the AI (from the design doc) is left for later; the C++ version is the reference.
 
+### Playing online
+
+Two people can play each other over a home network or the internet, by IP address (Steam invites
+come later in M4):
+
+```
+rts_game --host [--port 27450] [--map harbor] [--nation vantor] [--name Alex]   # you
+rts_game --join 192.168.1.20[:27450] [--nation varkov] [--name Sam]             # your friend
+```
+
+The host picks the map. The match starts as soon as the other player joins. Over the internet, the
+host's router must forward UDP port 27450 to the host's PC (Steam's relay will remove that step).
+Orders take effect after a short delay (200 to 600 ms, chosen from the ping), the same moment on
+both PCs. Pausing and the F10 menu are off during online matches.
+
+How it works (`engine/net`): lockstep, with the host relaying. Each player sends the host its
+orders for a turn a little in the future; the host sends every player everyone's orders once it has
+them all, and nobody simulates a turn before it arrives. Both PCs then run the same simulation and
+compare checksums every second. If they ever disagree, the match stops and each player saves a
+desync report (`desync-<tick>.rtsreplay` plus a text dump of every unit) to find the bug with.
+Networking is Valve's GameNetworkingSockets (reliable, encrypted UDP).
+
+Testing without a window: `rts_headless --skirmish --netplay 8 --net-lag 150 --net-loss 2` plays a
+match between computer players that send their orders over real UDP, with fake lag and packet loss.
+CI runs that, plus a full 1v1 network match whose replay must be byte-identical on Windows and
+Linux. `rts_headless --skirmish --host` and `--join ADDRESS` do the same across two processes or PCs.
+
 ### Bases and economy
 
 Each side starts with a Headquarters, 800 Supply and a squad of six riflemen, two AT soldiers and
@@ -162,6 +189,8 @@ rts_game [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] 
 rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
 rts_headless --skirmish [--difficulty D] [--map valley|harbor|random] [--ticks N] [--seed S] [--record FILE]
 rts_headless --verify FILE
+rts_headless --skirmish (--netplay N | --host [--players N] | --join ADDRESS) [--port P]
+             [--net-lag MS] [--net-loss PCT] [--net-delay TURNS] [--no-bot]
 ```
 
 - `--airshow` plays a small air battle: your jets and helicopters attack armour and anti-air.
@@ -194,6 +223,7 @@ or broken file is reported in the log and that unit falls back to a box. See `as
 engine/core      fixed-point math, deterministic RNG, hashing, logging
 engine/sim       ECS world, map, flow fields, fog of war, commands, replays (no graphics)
 engine/platform  SDL3 window and input
+engine/net       multiplayer: lockstep sessions, message format, UDP and in-memory transports
 engine/assets    glTF (.glb) model loading into plain CPU data (no graphics)
 engine/render    Vulkan renderer, camera, GLSL shaders (PBR models, sun shadows, 4x MSAA, filmic tone mapping)
 assets/          models and textures, copied next to the game on every build

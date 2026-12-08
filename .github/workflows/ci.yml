@@ -83,6 +83,17 @@ jobs:
           "$BIN/rts_headless" --skirmish --map harbor --nations varkov,vantor --difficulty hard --seed 23 --ticks 36000 --record harbor-${{ runner.os }}.rtsreplay
           "$BIN/rts_headless" --verify harbor-${{ runner.os }}.rtsreplay
 
+      - name: Network play (headless players over UDP) and replay
+        shell: bash
+        run: |
+          BIN=build/${{ matrix.preset }}/bin
+          # A whole 1v1 match over the network. A fixed input delay makes it play out the same
+          # on every machine, so its replay is compared across Windows and Linux below.
+          "$BIN/rts_headless" --skirmish --netplay 2 --net-delay 3 --difficulty hard --seed 23 --ticks 36000 --record netplay-${{ runner.os }}.rtsreplay
+          "$BIN/rts_headless" --verify netplay-${{ runner.os }}.rtsreplay
+          # Eight players (two armies, six watching) with 150 ms lag and 2% packet loss each way.
+          "$BIN/rts_headless" --skirmish --netplay 8 --net-lag 150 --net-loss 2 --difficulty hard --seed 41 --ticks 1200 --port 27460
+
       - uses: actions/upload-artifact@v4
         with:
           name: replay-${{ runner.os }}
@@ -90,6 +101,7 @@ jobs:
             soak-${{ runner.os }}.rtsreplay
             skirmish-${{ runner.os }}.rtsreplay
             harbor-${{ runner.os }}.rtsreplay
+            netplay-${{ runner.os }}.rtsreplay
 
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
@@ -112,3 +124,4 @@ jobs:
           cmp replay-Windows/soak-Windows.rtsreplay replay-Linux/soak-Linux.rtsreplay
           cmp replay-Windows/skirmish-Windows.rtsreplay replay-Linux/skirmish-Linux.rtsreplay
           cmp replay-Windows/harbor-Windows.rtsreplay replay-Linux/harbor-Linux.rtsreplay
+          cmp replay-Windows/netplay-Windows.rtsreplay replay-Linux/netplay-Linux.rtsreplay

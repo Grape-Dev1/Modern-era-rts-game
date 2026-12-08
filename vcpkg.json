@@ -24,6 +24,7 @@
     "stb",
     "spdlog",
     "doctest",
+    "gamenetworkingsockets",
     {
       "name": "glslang",
       "features": [

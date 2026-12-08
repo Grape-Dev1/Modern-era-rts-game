@@ -3,12 +3,14 @@
 #include <SDL3/SDL_scancode.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 
 #include "rts/assets/model.hpp"
 #include "rts/core/log.hpp"
+#include "rts/net/report.hpp"
 #include "rts/sim/scenario.hpp"
 #include "hud.hpp"
 
@@ -118,6 +120,29 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
     // Interactive skirmish without a difficulty on the command line: show the start menu
     // (over a live preview of the map) and start the real match from there.
     menu_ = options.forceMenu || (options.frames == 0 && options.replayPath.empty() && !options.battle && !options.airShow && !options.difficulty && !options.noAi && !options.watchAi);
+    if (options.host || !options.joinAddress.empty()) {
+        std::string error;
+        net::PlayerSlot me{options.playerName, 0, options.nations[0]};
+        if (options.host) {
+            netTransport_ = net::gnsListen(options.port, &error);
+            if (netTransport_) {
+                net::MatchSetup base;
+                base.world.seed = options.seed;
+                base.world.map.seed = options.seed;
+                base.world.map.preset = options.map;
+                base.scenario.mode = sim::ScenarioMode::Skirmish;
+                base.scenario.seed = options.seed + 1;
+                base.scenario.difficulty = options.difficulty.value_or(sim::AiDifficulty::Normal);
+                session_ = net::Session::host(*netTransport_, me, base);
+            }
+        } else {
+            netTransport_ = net::gnsConnect(options.joinAddress, &error);
+            if (netTransport_) session_ = net::Session::join(*netTransport_, me);
+        }
+        if (!session_) throw std::runtime_error("network: " + error);
+        netWaiting_ = true;
+        menu_ = false;
+    }
     startMatch(options.difficulty.value_or(sim::AiDifficulty::Normal), options.map);
 }
 
@@ -135,7 +160,14 @@ void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
         scenario.difficulty = difficulty;
     }
     playback_.reset();
-    if (!options.replayPath.empty()) {
+    const bool netMatch = session_ && session_->state() == net::Session::State::Running;
+    if (netMatch) {
+        config = session_->setup().world;
+        scenario = session_->setup().scenario;
+        const std::uint8_t team = session_->localTeam();
+        kLocalPlayer = team == net::kSpectator ? 0 : team;
+        netChecksums_.clear();
+    } else if (!options.replayPath.empty()) {
         playback_ = sim::Replay::load(options.replayPath);
         if (!playback_) throw std::runtime_error("cannot read replay " + options.replayPath);
         config = playback_->world;
@@ -152,7 +184,7 @@ void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
     demo_.reset();
     if (playback_) {
         for (const auto& c : playback_->commands) world_->schedule(c);
-    } else {
+    } else if (!netMatch) {
         recorder_ = std::make_unique<sim::ReplayRecorder>(config, scenario);
         if (options.demoOrders) demo_ = std::make_unique<sim::ScriptedOrders>(options.seed + 2);
     }
@@ -260,13 +292,72 @@ void Game::stepSimulation() {
     if (demo_) {
         for (auto& c : demo_->generate(*world_)) submit(std::move(c));
     }
+    if (session_) session_->beforeStep(*world_);
     world_->step();
+    if (session_) {
+        session_->afterStep(*world_);
+        netChecksums_.push_back(world_->lastChecksum());
+    }
     collectEvents();
     if (recorder_) recorder_->recordTick(world_->lastChecksum());
 }
 
+void Game::updateNetwork() {
+    session_->update();
+    using State = net::Session::State;
+    if (session_->role() == net::Session::Role::Host && session_->state() == State::Lobby && session_->players().size() >= 2) {
+        RTS_INFO("network: {} joined, starting", session_->players()[1].name);
+        session_->start();
+    }
+    if (netWaiting_ && session_->state() == State::Running) {
+        netWaiting_ = false;
+        startMatch(session_->setup().scenario.difficulty, session_->setup().world.map.preset);
+    }
+    if (session_->state() == State::Failed && netMessage_.empty()) netMessage_ = session_->error();
+    if (!session_->notice().empty() && netMessage_.empty() && world_->winner() == sim::World::kNoWinner) netMessage_ = session_->notice();
+    if (session_->state() == State::Desynced && !netReported_ && !netWaiting_) {
+        netReported_ = true;
+        auto files = net::writeDesyncReport(*session_, *world_, netChecksums_, "desync-" + std::to_string(world_->tick()));
+        netMessage_ = "OUT OF SYNC - THE MATCH IS STOPPED. REPORT SAVED TO " + (files.empty() ? std::string("(NOTHING)") : files.front());
+    }
+    if (!netWaiting_ && world_->winner() != sim::World::kNoWinner) session_->finish(*world_);
+}
+
+void Game::buildNetworkStatus() {
+    Hud hud(overlay_);
+    glm::vec2 vp = renderer_->viewportSize();
+    const glm::vec4 fg{0.93f, 0.95f, 0.86f, 1.0f}, dim{0.7f, 0.74f, 0.66f, 1.0f};
+    std::string line, sub;
+    if (!netMessage_.empty()) {
+        line = netMessage_;
+        for (char& ch : line) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    } else if (netWaiting_) {
+        if (session_->role() == net::Session::Role::Host) {
+            line = "WAITING FOR A PLAYER TO JOIN ON PORT " + std::to_string(options_.port);
+            sub = "THEY START THE GAME WITH  --join YOUR-IP-ADDRESS";
+        } else {
+            line = session_->state() == net::Session::State::Joining ? "CONNECTING TO " + options_.joinAddress : "JOINED - WAITING FOR THE HOST TO START";
+        }
+    } else if (netStall_ > 0.5f) {
+        line = "WAITING FOR THE OTHER PLAYER...";
+    }
+    if (line.empty()) return;
+    float w = std::max(Hud::textWidth(line, 2.5f), Hud::textWidth(sub, 1.5f));
+    glm::vec2 c{vp.x * 0.5f, vp.y * 0.35f};
+    hud.rect({c.x - w / 2 - 20, c.y - 24}, {c.x + w / 2 + 20, c.y + (sub.empty() ? 24.0f : 44.0f)}, {0.05f, 0.06f, 0.05f, 0.85f});
+    hud.text({c.x - Hud::textWidth(line, 2.5f) / 2, c.y - 10}, line, 2.5f, fg);
+    if (!sub.empty()) hud.text({c.x - Hud::textWidth(sub, 1.5f) / 2, c.y + 20}, sub, 1.5f, dim);
+}
+
 Game::~Game() {
     if (renderer_) renderer_->waitIdle();
+    if (session_ && world_ && !netWaiting_) {
+        session_->finish(*world_, world_->winner() == sim::World::kNoWinner);
+        for (int i = 0; i < 20; ++i) session_->update();  // let the goodbye go out
+        if (!options_.recordPath.empty() && net::matchReplay(*session_, netChecksums_).save(options_.recordPath))
+            RTS_INFO("replay saved to {} ({} ticks)", options_.recordPath, netChecksums_.size());
+        return;
+    }
     if (recorder_ && !options_.recordPath.empty()) {
         if (recorder_->replay().save(options_.recordPath))
             RTS_INFO("replay saved to {} ({} ticks)", options_.recordPath, recorder_->replay().checksums.size());
@@ -325,6 +416,10 @@ std::optional<glm::vec3> Game::pickGround(glm::vec2 pixel) const {
 }
 
 void Game::submit(sim::Command c) {
+    if (session_) {  // online: the order goes to everyone and runs on the same tick everywhere
+        if (!netWaiting_) session_->submit(std::move(c));
+        return;
+    }
     if (recorder_) recorder_->recordCommand(c);
     world_->schedule(std::move(c));
 }
@@ -1052,7 +1147,7 @@ void Game::handleSelection() {
 
 void Game::handleInput(float dt) {
     using platform::MouseButton;
-    if (input_.pressed(SDL_SCANCODE_F10) && options_.replayPath.empty() && !options_.battle) menu_ = true;
+    if (input_.pressed(SDL_SCANCODE_F10) && options_.replayPath.empty() && !options_.battle && !online()) menu_ = true;
     if (menu_) {
         glm::vec2 mouse{input_.mouseX, input_.mouseY};
         mouseOverHud_ = true;
@@ -1065,7 +1160,7 @@ void Game::handleInput(float dt) {
         selection_.clear();
         selectedSet_.clear();
     }
-    if (input_.pressed(SDL_SCANCODE_P) || input_.pressed(SDL_SCANCODE_PAUSE)) paused_ = !paused_;
+    if ((input_.pressed(SDL_SCANCODE_P) || input_.pressed(SDL_SCANCODE_PAUSE)) && !online()) paused_ = !paused_;  // no pausing online yet
     if (input_.pressed(SDL_SCANCODE_F12)) renderer_->requestScreenshot("screenshot.ppm");
     if (input_.pressed(SDL_SCANCODE_M)) showModels_ = !showModels_;  // compare models with M1 boxes
     if (input_.pressed(SDL_SCANCODE_S) && !input_.down(SDL_SCANCODE_LCTRL)) issueStop();
@@ -1292,6 +1387,7 @@ void Game::buildFrame(float alpha) {
         return;
     }
     buildHud();
+    if (session_) buildNetworkStatus();
     if (moveMarker_ && moveMarkerTime_ > 0) {
         glm::vec2 s;
         if (camera_.worldToScreen(*moveMarker_, renderer_->viewportSize(), s)) {
@@ -1340,8 +1436,15 @@ int Game::run() {
         for (auto& fx : effects_) fx.age += paused_ ? 0.0f : dt;
         std::erase_if(effects_, [](const Effect& fx) { return fx.age >= fx.life; });
 
-        if (!paused_ && !menu_) accumulator += dt;
+        if (session_) updateNetwork();
+        if (!paused_ && !menu_ && !netWaiting_) accumulator += dt;
+        bool stalled = false;
         while (accumulator >= kTickSeconds) {
+            if (session_ && !session_->canStep(*world_)) {
+                stalled = session_->state() == net::Session::State::Running;
+                accumulator = std::min(accumulator, kTickSeconds);  // don't rush to catch up afterwards
+                break;
+            }
             stepSimulation();
             if (playback_ && !desyncReported) {
                 std::uint32_t t = world_->tick() - 1;
@@ -1352,6 +1455,7 @@ int Game::run() {
             }
             accumulator -= kTickSeconds;
         }
+        netStall_ = stalled ? netStall_ + dt : 0.0f;
 
         const sim::Map& map = world_->map();
         renderer_->updateFog(world_->fog().grid(kLocalPlayer), map.width(), map.height());
