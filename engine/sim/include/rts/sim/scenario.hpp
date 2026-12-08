@@ -2,6 +2,7 @@
 
 // Test scenarios used by the prototype client, the headless runner and the tests.
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -24,6 +25,7 @@ struct ScenarioDesc {
     ScenarioMode mode = ScenarioMode::Battle;
     std::uint8_t computerTeams = 0;  // Skirmish: bit per team played by the computer
     AiDifficulty difficulty = AiDifficulty::Normal;
+    std::array<Nation, 2> nations{Nation::Varkov, Nation::Varkov};  // Skirmish: team 0, team 1
 };
 
 // Sets up the match. Deterministic for a given desc.

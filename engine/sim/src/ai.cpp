@@ -42,14 +42,26 @@ Tuning tuning(AiDifficulty d) {
     }
 }
 
-// Share of the army the computer aims for, per unit kind (percent).
-std::int32_t targetShare(std::uint16_t kind) {
+// Share of the army the computer aims for, per unit kind (percent). Anti-air is only worth
+// buying once enemy aircraft have been seen.
+std::int32_t targetShare(std::uint16_t kind, bool enemyAir) {
     switch (kind) {
+        // Varkov Union
         case kRifleman: return 40;
         case kAtSoldier: return 15;
         case kIfv: return 18;
         case kTank: return 20;
         case kArtillery: return 7;
+        case kFlakTrack: return enemyAir ? 14 : 0;
+        // Vantor Alliance
+        case kVantorRifleman: return 34;
+        case kMissileTeam: return 18;
+        case kScoutCar: return 6;
+        case kLightTank: return 16;
+        case kAttackHelicopter: return 14;
+        case kStrikeJet: return 6;
+        case kAirSuperiorityJet: return enemyAir ? 6 : 0;
+        case kMobileAa: return enemyAir ? 9 : 0;
         default: return 0;
     }
 }
@@ -107,7 +119,8 @@ void World::think(AiBrain& brain) {
     FVec2 enemyHq;
     bool enemyHqKnown = false;
     std::vector<Mine> buildings;
-    std::uint32_t barracks = 0, factories = 0;
+    std::uint32_t barracks = 0, factories = 0, helipads = 0, airfields = 0;
+    const Nation nation = me.nation;
     bool barracksReady = false;
     for (auto e : registry_.view<const Building, const Owner, const UnitKind, const Transform>()) {
         const TeamId owner = registry_.get<const Owner>(e).team;
@@ -129,6 +142,8 @@ void World::think(AiBrain& brain) {
             barracksReady = barracksReady || registry_.get<const Building>(e).complete;
         }
         if (kind == kFactory) ++factories;
+        if (kind == kHelipad) ++helipads;
+        if (kind == kAirfield) ++airfields;
         buildings.push_back({e, idOf(e), kind, pos, false});
     }
     if (hq == entt::null) return;
@@ -171,28 +186,73 @@ void World::think(AiBrain& brain) {
         tryBuild(kBarracks, {hqPos + forward * 32_fx + side * 22_fx, hqPos + side * 34_fx, hqPos - side * 34_fx});
     } else if (factories == 0 && barracksReady) {
         tryBuild(kFactory, {hqPos + forward * 32_fx - side * 24_fx, hqPos - side * 36_fx, hqPos - forward * 34_fx});
+    } else if (nation == Nation::Vantor && factories > 0 && helipads == 0 && supply >= 560) {
+        // Vantor's strength is the air: helicopters first, then jets.
+        tryBuild(kHelipad, {hqPos - forward * 30_fx - side * 10_fx, hqPos + side * 46_fx, hqPos - side * 46_fx});
+    } else if (nation == Nation::Vantor && helipads > 0 && airfields == 0 && supply >= 1000) {
+        tryBuild(kAirfield, {hqPos - forward * 50_fx + side * 30_fx, hqPos - forward * 50_fx - side * 30_fx, hqPos + side * 60_fx});
     } else if (tune.secondBarracks && barracks < 2 && factories > 0 && supply >= 700) {
         tryBuild(kBarracks, {hqPos - forward * 32_fx + side * 20_fx, hqPos + side * 40_fx});
     }
 
+    // Has the enemy been seen flying?
+    bool enemyAir = false;
+    for (const Combatant& c : combatants_)
+        if (c.team != team && c.air && fog_.visible(team, map_.cellOf(c.pos))) enemyAir = true;
+    brain.seenAir = brain.seenAir || enemyAir;
+
     // ---- 2. Train: fill the most under-represented kind each building can make.
-    const std::int32_t reserve = factories == 0 ? 620 : 0;  // save up for the factory
+    // Infantry production pauses while saving up for the next key building.
+    std::int32_t reserve = 0;
+    if (factories == 0) reserve = 620;
+    else if (nation == Nation::Vantor && helipads == 0) reserve = 560;
+    else if (nation == Nation::Vantor && airfields == 0 && tick_ > 20 * 60 * 6) reserve = 1000;
+    const std::int32_t airfieldReserve = nation == Nation::Vantor && helipads > 0 && airfields == 0 && tick_ > 20 * 60 * 6 ? 1000 : 0;
+    // Enemy aircraft about: anti-air comes first, from the factory.
+    const std::uint16_t aaKind = nation == Nation::Vantor ? kMobileAa : kFlakTrack;
     std::int32_t armyTotal = 0;
     for (std::uint16_t k = 0; k < kUnitKindCount; ++k) armyTotal += count[k];
+    // Aircraft cost more than a think's income: air bases buy first, and while one is short of
+    // supply for the aircraft it wants, the other buildings wait so the money builds up.
+    auto isAirBase = [](std::uint16_t kind) { return kind == kHelipad || kind == kAirfield; };
+    std::stable_sort(buildings.begin(), buildings.end(), [&](const Mine& a, const Mine& b) { return isAirBase(a.kind) && !isAirBase(b.kind); });
+    std::int32_t armyForAa = 0;
+    for (std::uint16_t k = 0; k < kUnitKindCount; ++k) armyForAa += count[k];
+    const bool needAa = brain.seenAir && count[aaKind] * 100 < targetShare(aaKind, true) * (armyForAa + 1);
+    if (needAa) {
+        std::stable_sort(buildings.begin(), buildings.end(), [](const Mine& a, const Mine& b) { return a.kind == kFactory && b.kind != kFactory; });
+        reserve = std::max(reserve, unitDef(aaKind).cost);
+    }
+    for (const Mine& b : buildings) {
+        const auto& bd = registry_.get<const Building>(b.e);
+        if (needAa || !isAirBase(b.kind) || !bd.complete || bd.queue.size() >= 1) continue;
+        for (std::uint16_t k = 0; k < kUnitKindCount; ++k) {
+            const std::int32_t share = targetShare(k, brain.seenAir);
+            if (unitDef(k).producedBy != b.kind || share == 0 || !fieldedBy(k, nation)) continue;
+            if (share * (armyTotal + 1) - count[k] * 100 > 0) reserve = std::max(reserve, unitDef(k).cost);
+        }
+    }
     for (const Mine& b : buildings) {
         const auto& bd = registry_.get<const Building>(b.e);
         if (!bd.complete || bd.queue.size() >= 2) continue;
         std::uint16_t best = kNoKind;
         std::int32_t bestDeficit = -1000000;
         for (std::uint16_t k = 0; k < kUnitKindCount; ++k) {
-            if (unitDef(k).producedBy != b.kind || targetShare(k) == 0) continue;
-            std::int32_t deficit = targetShare(k) * (armyTotal + 1) - count[k] * 100;
+            const std::int32_t share = targetShare(k, brain.seenAir);
+            if (unitDef(k).producedBy != b.kind || share == 0 || !fieldedBy(k, nation)) continue;
+            std::int32_t deficit = share * (armyTotal + 1) - count[k] * 100;
             if (deficit > bestDeficit) {
                 bestDeficit = deficit;
                 best = k;
             }
         }
-        if (best == kNoKind || supply - unitDef(best).cost < (b.kind == kBarracks ? reserve : 0)) continue;
+        if (needAa && b.kind == kFactory) best = aaKind;
+        // Saving for the factory holds back infantry; saving for air bases holds back everything.
+        const bool saving = (nation == Nation::Vantor && factories > 0 && reserve > 0) || needAa;
+        std::int32_t keep = b.kind == kBarracks || saving ? reserve : 0;
+        if (isAirBase(b.kind)) keep = b.kind == kHelipad ? airfieldReserve : 0;
+        if (needAa && b.kind == kFactory) keep = 0;
+        if (best == kNoKind || supply - unitDef(best).cost < keep) continue;
         Command c;
         c.player = team;
         c.type = CommandType::Train;

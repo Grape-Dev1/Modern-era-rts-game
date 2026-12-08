@@ -22,7 +22,11 @@ glm::vec3 unitSize(std::uint16_t kind) {
     // Slightly larger than life so units read well from the RTS camera height.
     switch (kind) {
         case sim::kRifleman:
-        case sim::kAtSoldier: return {1.4f, 2.0f, 1.4f};
+        case sim::kAtSoldier:
+        case sim::kVantorRifleman:
+        case sim::kMissileTeam: return {1.4f, 2.0f, 1.4f};
+        case sim::kScoutCar: return {2.6f, 2.2f, 5.5f};
+        case sim::kLightTank: return {3.4f, 2.3f, 7.2f};
         case sim::kIfv: return {3.4f, 2.6f, 7.0f};
         case sim::kArtillery: return {3.4f, 3.0f, 8.5f};
         case sim::kAttackHelicopter: return {2.2f, 2.6f, 13.0f};
@@ -65,6 +69,9 @@ const char* modelFile(std::uint16_t kind) {
     switch (kind) {
         case sim::kRifleman: return "models/varkov/rifleman.glb";
         case sim::kAtSoldier: return "models/varkov/at_soldier.glb";
+        // Vantor infantry borrows the Varkov soldier models until its own are made.
+        case sim::kVantorRifleman: return "models/varkov/rifleman.glb";
+        case sim::kMissileTeam: return "models/varkov/at_soldier.glb";
         case sim::kIfv: return "models/varkov/ifv.glb";
         case sim::kArtillery: return "models/varkov/spg.glb";
         case sim::kTank: return "models/varkov/mbt_heavy.glb";
@@ -123,6 +130,7 @@ void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
     } else if (!options.battle) {
         // Team 1 is the computer; with --watch both sides are.
         scenario.computerTeams = options.noAi ? 0 : (options.watchAi ? 3 : 2);
+        scenario.nations = options.nations;
         scenario.difficulty = difficulty;
     }
     playback_.reset();
@@ -193,13 +201,17 @@ void Game::buildMenu() {
     glm::vec2 vp = renderer_->viewportSize();
     glm::vec2 mouse{input_.mouseX, input_.mouseY};
     hud.rect({0, 0}, vp, {0.0f, 0.0f, 0.0f, 0.35f});
-    glm::vec2 size{560, 470};
+    glm::vec2 size{560, 560};
     glm::vec2 lo = vp * 0.5f - size * 0.5f;
     hud.rect(lo, lo + size, {0.05f, 0.06f, 0.05f, 0.92f});
     hud.frame(lo, lo + size, {0.55f, 0.65f, 0.45f, 1.0f}, 2.0f);
     const glm::vec4 fg{0.93f, 0.95f, 0.86f, 1.0f}, dim{0.7f, 0.74f, 0.66f, 1.0f};
     hud.text(lo + glm::vec2(24, 22), "MODERN ERA RTS", 4.0f, fg);
-    hud.text(lo + glm::vec2(26, 62), "SKIRMISH: VARKOV UNION VS VARKOV UNION", 1.5f, dim);
+    const char* nationNames[2] = {"VARKOV UNION", "VANTOR ALLIANCE"};
+    const char* nationNotes[2] = {"ARMOUR AND ARTILLERY", "AIR POWER AND PRECISION"};
+    std::string vs = std::string("SKIRMISH: ") + nationNames[static_cast<int>(options_.nations[0])] + " VS " +
+                     nationNames[static_cast<int>(options_.nations[1])];
+    hud.text(lo + glm::vec2(26, 62), vs, 1.5f, dim);
 
     hud.text(lo + glm::vec2(24, 96), "MAP", 2.0f, fg);
     const char* maps[2] = {"IRON VALLEY", "RANDOM HILLS"};
@@ -211,20 +223,35 @@ void Game::buildMenu() {
         buttons_.push_back({blo, blo + glm::vec2(250, 34), HudButton::Action::MenuMap, static_cast<std::uint16_t>(i == 0 ? 1 : 0), true});
     }
 
-    hud.text(lo + glm::vec2(24, 176), "OPPONENT - PICK TO START", 2.0f, fg);
+    // Nations: you (left column of the pair) and the computer.
+    const char* sides[2] = {"YOU", "ENEMY"};
+    for (int team = 0; team < 2; ++team) {
+        hud.text(lo + glm::vec2(24, 170 + team * 40), sides[team], 2.0f, fg);
+        for (int n = 0; n < 2; ++n) {
+            glm::vec2 blo = lo + glm::vec2(110 + n * 214, 162 + team * 40);
+            bool on = static_cast<int>(options_.nations[static_cast<std::size_t>(team)]) == n;
+            hud.rect(blo, blo + glm::vec2(206, 32), on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : glm::vec4{0.12f, 0.14f, 0.12f, 0.9f});
+            hud.text(blo + glm::vec2(8, 6), nationNames[n], 1.5f, on ? fg : dim);
+            hud.text(blo + glm::vec2(8, 19), nationNotes[n], 1.0f, dim);
+            buttons_.push_back({blo, blo + glm::vec2(206, 32), HudButton::Action::MenuNation, static_cast<std::uint16_t>(team * 16 + n), true});
+        }
+    }
+
+    const float dy = 90.0f;  // everything below moves down to make room for the nations
+    hud.text(lo + glm::vec2(24, 176 + dy), "OPPONENT - PICK TO START", 2.0f, fg);
     const char* names[4] = {"EASY", "NORMAL", "HARD", "BRUTAL"};
     const char* notes[4] = {"SLOW, CAUTIOUS SOLDIERS", "FULL AUTONOMY", "FASTER, ATTACKS SOONER", "FAST AND +50% INCOME"};
     for (int i = 0; i < 4; ++i) {
-        glm::vec2 blo = lo + glm::vec2(24 + (i % 2) * 258, 200 + (i / 2) * 62);
+        glm::vec2 blo = lo + glm::vec2(24 + (i % 2) * 258, 200 + dy + static_cast<float>(i / 2) * 62);
         hud.button(blo, {250, 54}, names[i], notes[i], mouse, true);
         buttons_.push_back({blo, blo + glm::vec2(250, 54), HudButton::Action::MenuStart, static_cast<std::uint16_t>(i + 1), true});
     }
-    glm::vec2 wlo = lo + glm::vec2(24, 336);
+    glm::vec2 wlo = lo + glm::vec2(24, 336 + dy);
     hud.button(wlo, {508, 46}, "WATCH COMPUTER VS COMPUTER", "BOTH SIDES PLAYED BY THE AI (NORMAL)", mouse, true);
     buttons_.push_back({wlo, wlo + glm::vec2(508, 46), HudButton::Action::MenuWatch, 2, true});
-    hud.text(lo + glm::vec2(24, 404), "DESTROY THE ENEMY HEADQUARTERS TO WIN.", 1.5f, dim);
-    hud.text(lo + glm::vec2(24, 424), "CAPTURE SUPPLY POINTS WITH INFANTRY FOR INCOME.", 1.5f, dim);
-    hud.text(lo + glm::vec2(24, 444), "F10 DURING A MATCH OPENS THIS MENU (STARTS A NEW MATCH)", 1.5f, dim);
+    hud.text(lo + glm::vec2(24, 404 + dy), "DESTROY THE ENEMY HEADQUARTERS TO WIN.", 1.5f, dim);
+    hud.text(lo + glm::vec2(24, 424 + dy), "CAPTURE SUPPLY POINTS WITH INFANTRY FOR INCOME.", 1.5f, dim);
+    hud.text(lo + glm::vec2(24, 444 + dy), "F10 DURING A MATCH OPENS THIS MENU (STARTS A NEW MATCH)", 1.5f, dim);
 }
 
 void Game::stepSimulation() {
@@ -300,6 +327,43 @@ void Game::submit(sim::Command c) {
     world_->schedule(std::move(c));
 }
 
+std::optional<std::uint32_t> Game::pickTransport(glm::vec2 pixel) const {
+    const auto& reg = world_->registry();
+    glm::vec2 vp = renderer_->viewportSize();
+    std::optional<std::uint32_t> best;
+    float bestDist = 22.0f;
+    for (auto e : reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind>()) {
+        std::uint16_t k = reg.get<const sim::UnitKind>(e).id;
+        if (reg.get<const sim::Owner>(e).team != kLocalPlayer || sim::unitDef(k).carries == 0) continue;
+        const auto& tr = reg.get<const sim::Transform>(e);
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        glm::vec2 sp;
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + 1.5f + flightHeight(reg, e, k), z}, vp, sp)) continue;
+        float d = glm::length(sp - pixel);
+        if (d < bestDist) {
+            bestDist = d;
+            best = sim::World::idOf(e);
+        }
+    }
+    return best;
+}
+
+void Game::issueUnload() {
+    if (selection_.empty() || playback_) return;
+    auto hit = pickGround({input_.mouseX, input_.mouseY});
+    if (!hit) return;
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::Unload;
+    c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};
+    c.units = selection_;
+    submit(std::move(c));
+    moveMarker_ = hit;
+    moveMarkerTime_ = 1.0f;
+    markerColor_ = {0.4f, 0.8f, 1.0f};
+}
+
 std::optional<std::uint32_t> Game::pickEnemy(glm::vec2 pixel) const {
     const auto& reg = world_->registry();
     const sim::Map& map = world_->map();
@@ -364,6 +428,21 @@ void Game::issueOrder() {
     c.units = selection_;
     bool alt = input_.down(SDL_SCANCODE_LALT) || input_.down(SDL_SCANCODE_RALT);
     bool ctrl = input_.down(SDL_SCANCODE_LCTRL) || input_.down(SDL_SCANCODE_RCTRL);
+    if (auto ride = pickTransport(mouse); ride && !alt) {
+        // Right click on one of our transports: the selected soldiers climb in.
+        std::vector<std::uint32_t> soldiers;
+        for (std::uint32_t id : selection_) {
+            entt::entity e = sim::World::entityOf(id);
+            if (id != *ride && reg.valid(e) && reg.all_of<sim::UnitKind>(e) && sim::unitDef(reg.get<sim::UnitKind>(e).id).infantry) soldiers.push_back(id);
+        }
+        if (!soldiers.empty()) {
+            c.type = sim::CommandType::Board;
+            c.targetUnit = *ride;
+            c.units = soldiers;
+            submit(std::move(c));
+            return;
+        }
+    }
     if (auto enemy = pickEnemy(mouse); enemy && !alt) {
         c.type = sim::CommandType::Attack;
         c.targetUnit = *enemy;
@@ -778,7 +857,7 @@ void Game::buildHud() {
             if (b.complete) {
                 for (std::uint16_t k = 0; k < sim::kUnitKindCount; ++k) {
                     const sim::UnitDef& d = sim::unitDef(k);
-                    if (d.producedBy != kind) continue;
+                    if (d.producedBy != kind || !sim::fieldedBy(k, world_->nation(kLocalPlayer))) continue;
                     std::snprintf(buf, sizeof(buf), "%d SUPPLY  %ds", d.cost, d.buildTicks / 20);
                     bool can = me.supplyWhole() >= d.cost && b.queue.size() < 5;
                     glm::vec2 blo{bx, lo.y + 10};
@@ -814,6 +893,7 @@ void Game::buildHud() {
             const std::uint16_t menu[5] = {sim::kBarracks, sim::kFactory, sim::kHelipad, sim::kAirfield, sim::kDock};
             const char* keys[5] = {"[B] ", "[V] ", "[K] ", "[J] ", "[Y] "};
             for (int i = 0; i < 5; ++i) {
+                if (!sim::fieldedBy(menu[i], world_->nation(kLocalPlayer))) continue;
                 const sim::UnitDef& d = sim::unitDef(menu[i]);
                 std::snprintf(buf, sizeof(buf), "%s%d SUPPLY  %ds", keys[i], d.cost, d.buildTicks / 20);
                 bool can = me.supplyWhole() >= d.cost;
@@ -826,7 +906,11 @@ void Game::buildHud() {
                                                     : "SELECT A BUILDING TO TRAIN UNITS. CAPTURE SUPPLY POINTS WITH INFANTRY.",
                      1.0f, dim);
             if (!selection_.empty()) {
-                std::snprintf(buf, sizeof(buf), "%zu SELECTED", selection_.size());
+                std::size_t aboard = 0;
+                for (std::uint32_t id : selection_)
+                    if (const auto* cargo = reg.try_get<sim::Cargo>(sim::World::entityOf(id))) aboard += cargo->aboard.size();
+                if (aboard > 0) std::snprintf(buf, sizeof(buf), "%zu SELECTED, %zu ABOARD - [T] UNLOAD AT CURSOR", selection_.size(), aboard);
+                else std::snprintf(buf, sizeof(buf), "%zu SELECTED", selection_.size());
                 hud.text({bx + 20, lo.y + 34}, buf, 2.0f, fg);
             }
         }
@@ -1035,6 +1119,7 @@ void Game::handleInput(float dt) {
     if (input_.pressed(SDL_SCANCODE_K)) startPlacement(sim::kHelipad);
     if (input_.pressed(SDL_SCANCODE_J)) startPlacement(sim::kAirfield);
     if (input_.pressed(SDL_SCANCODE_Y)) startPlacement(sim::kDock);
+    if (input_.pressed(SDL_SCANCODE_T)) issueUnload();
     if (input_.pressed(SDL_SCANCODE_BACKSPACE)) cancelTrain();
     if (placing_) {
         if (input_.pressed(MouseButton::Right) || input_.pressed(SDL_SCANCODE_ESCAPE)) {
@@ -1059,7 +1144,7 @@ void Game::handleInput(float dt) {
 }
 
 void Game::startPlacement(std::uint16_t kind) {
-    if (playback_) return;
+    if (playback_ || !sim::fieldedBy(kind, world_->nation(kLocalPlayer))) return;
     placing_ = kind;
     dragging_ = false;
 }
@@ -1110,6 +1195,11 @@ void Game::handleHudClick() {
                 menuMap_ = static_cast<sim::MapPreset>(b.kind);
                 options_.watchAi = false;
                 startMatch(sim::AiDifficulty::Normal, menuMap_);  // preview the chosen map
+                break;
+            case HudButton::Action::MenuNation:
+                options_.nations[b.kind / 16 % 2] = static_cast<sim::Nation>(b.kind % 16);
+                options_.watchAi = false;
+                startMatch(sim::AiDifficulty::Normal, menuMap_);  // preview with the new nations
                 break;
             case HudButton::Action::MenuStart:
             case HudButton::Action::MenuWatch:

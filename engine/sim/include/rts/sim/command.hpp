@@ -24,6 +24,8 @@ enum class CommandType : std::uint8_t {
     Train = 9,         // queue unit kind `param` at the buildings in `units`
     SetRally = 10,     // new units from the buildings in `units` gather at `target`
     CancelTrain = 11,  // drop the last queued unit at the buildings in `units`, with a refund
+    Board = 12,        // infantry in `units` climb into the transport `targetUnit`
+    Unload = 13,       // transports in `units` fly to `target` and set their passengers down
 };
 
 struct Command {

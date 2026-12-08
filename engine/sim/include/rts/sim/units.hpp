@@ -40,8 +40,21 @@ enum UnitKindId : std::uint16_t {
     kMissileBoat = 17,
     kGunboat = 18,
     kDock = 19,
-    kUnitKindCount = 20,
+    // M3: the rest of the Vantor Alliance.
+    kVantorRifleman = 20,
+    kMissileTeam = 21,
+    kScoutCar = 22,
+    kLightTank = 23,
+    kUnitKindCount = 24,
 };
+
+// The playable nations. Each unit and building belongs to one or more of them.
+enum class Nation : std::uint8_t {
+    Varkov = 0,  // Varkov Union: heavy armour and artillery
+    Vantor = 1,  // Vantor Alliance: air power and precision weapons
+};
+inline constexpr std::size_t kNationCount = 2;
+inline constexpr std::uint8_t nationBit(Nation n) { return static_cast<std::uint8_t>(1u << static_cast<unsigned>(n)); }
 inline constexpr std::uint16_t kNoKind = 0xFFFF;
 
 // What a unit is protected by. Damage is scaled by the weapon's DamageType against this.
@@ -130,9 +143,12 @@ struct UnitDef {
     bool building = false;
     std::int32_t footprint = 0;       // buildings: square side in map cells
     bool shore = false;               // buildings: must stand on the shore, next to navigable water
+    std::uint8_t nations = 0;         // nationBit() of every nation that fields it
+    std::uint8_t carries = 0;         // transports: infantry it can carry
 };
 
 const UnitDef& unitDef(std::uint16_t kind);
+inline bool fieldedBy(std::uint16_t kind, Nation n) { return (unitDef(kind).nations & nationBit(n)) != 0; }
 inline bool isBuilding(std::uint16_t kind) { return unitDef(kind).building; }
 
 // True when the armour class is one this weapon will pick on its own.

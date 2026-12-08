@@ -62,6 +62,12 @@ an IFV.
   helicopters), Airfield (900, trains jets) and Dock (500, trains boats; it has to stand on the
   shore, next to deep water). Buildings block movement and can be
   attacked; they start at 10 percent health and grow while under construction.
+- **Nations:** pick yours and the enemy's in the start menu (or `--nation` / `--enemy`). The
+  Varkov Union fields heavy armour, artillery and flak; the Vantor Alliance fields lighter, faster
+  vehicles, missile teams, helicopters, jets and missile boats, and builds a Helipad and Airfield.
+- **Transports:** select infantry and right click your Transport Helicopter to board (8 seats);
+  with the helicopter selected, press T to set them down at the cursor. Passengers are lost if
+  it is shot down.
 - **Aircraft** fly over rivers, forests and buildings. Only anti-air weapons (Mobile AA, Flak
   Track, fighters, and IFV cannons against helicopters) can hit them in the air. Jets never hover:
   give them an attack order and they make strike runs, or a move order and they circle there.
@@ -127,6 +133,7 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | S | Stop |
 | Z | Cycle Unit Autonomy: Full, Limited, Off (also clickable in the top bar) |
 | G / H / N | Stance for the selected soldiers: Aggressive, Hold Position, Normal |
+| T | Unload the selected transports at the cursor |
 | B / V / K / J / Y | Place a Barracks / Vehicle Factory / Helipad / Airfield / Dock (left click to place, Shift to place more, right click to cancel) |
 | Backspace | Cancel the last unit queued at the selected building (refunded) |
 | Esc | Clear the selection |

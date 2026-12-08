@@ -174,4 +174,24 @@ struct Soldier {
     std::uint16_t thinkIn = 0;        // ticks until the next decision
 };
 
+// Infantry riding in a transport. Passengers leave the world while aboard; they come back as
+// new units when set down (and are lost if the transport is shot down).
+struct Passenger {
+    std::uint16_t kind = 0;
+    std::int32_t hp = 0;
+    Stance stance = Stance::Normal;
+};
+struct Cargo {
+    std::vector<Passenger> aboard;
+};
+// A soldier on the way to board `transport`.
+struct BoardOrder {
+    std::uint32_t transport = kNoEntity;
+    std::uint16_t repathIn = 0;
+};
+// A transport on the way to set its passengers down at `spot`.
+struct UnloadOrder {
+    FVec2 spot;
+};
+
 }  // namespace rts::sim

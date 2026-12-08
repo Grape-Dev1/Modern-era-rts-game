@@ -72,6 +72,7 @@ void World::step() {
     targetingSystem();
     attackOrderSystem();
     airSystem();
+    transportSystem();
     soldierAiSystem();
     movementSystem();
     weaponSystem();
@@ -107,6 +108,8 @@ void World::executeCommands() {
             case CommandType::Train: executeTrain(c); break;
             case CommandType::SetRally: executeSetRally(c); break;
             case CommandType::CancelTrain: executeCancelTrain(c); break;
+            case CommandType::Board: executeBoard(c); break;
+            case CommandType::Unload: executeUnload(c); break;
         }
     }
 }
@@ -132,13 +135,19 @@ void World::executeStop(const Command& c) {
         registry_.remove<MoveOrder>(e);
         registry_.remove<AttackMove>(e);
         registry_.remove<AttackOrder>(e);
+        registry_.remove<BoardOrder>(e);
+        registry_.remove<UnloadOrder>(e);
         if (auto* combat = registry_.try_get<Combat>(e)) combat->target.fill(kNoEntity);
     }
 }
 
 void World::executeMove(const Command& c) {
     std::vector<entt::entity> units = ownedUnits(c);
-    for (entt::entity e : units) registry_.remove<AttackOrder>(e);
+    for (entt::entity e : units) {
+        registry_.remove<AttackOrder>(e);
+        registry_.remove<BoardOrder>(e);
+        registry_.remove<UnloadOrder>(e);
+    }
     orderMove(units, c.target, c.type == CommandType::AttackMove);
 }
 
@@ -475,6 +484,23 @@ std::uint64_t World::computeChecksum() const {
         h.add(ac.waypoint.y.raw());
         h.add(ac.home);
     }
+    auto cargos = registry_.view<const Cargo>();
+    for (auto e : cargos) {
+        h.add(idOf(e));
+        for (const Passenger& p : cargos.get<const Cargo>(e).aboard) {
+            h.add(static_cast<std::uint32_t>(p.kind) | static_cast<std::uint32_t>(p.stance) << 16);
+            h.add(p.hp);
+        }
+    }
+    for (auto e : registry_.view<const BoardOrder>()) {
+        h.add(idOf(e));
+        h.add(registry_.get<const BoardOrder>(e).transport);
+    }
+    for (auto e : registry_.view<const UnloadOrder>()) {
+        h.add(idOf(e));
+        h.add(registry_.get<const UnloadOrder>(e).spot.x.raw());
+        h.add(registry_.get<const UnloadOrder>(e).spot.y.raw());
+    }
     auto soldiers = registry_.view<const Soldier>();
     for (auto e : soldiers) {
         const auto& so = soldiers.get<const Soldier>(e);
@@ -490,12 +516,14 @@ std::uint64_t World::computeChecksum() const {
         h.add(static_cast<std::uint32_t>(autonomy_[t]) | static_cast<std::uint32_t>(thinkTicks_[t]) << 8 |
               static_cast<std::uint32_t>(players_[t].defeated ? 1 : 0) << 16);
         h.add(players_[t].supply);
+        h.add(static_cast<std::uint32_t>(players_[t].nation));
     }
     h.add(static_cast<std::uint32_t>(winner_));
     for (const AiBrain& b : brains_) {
         h.add(static_cast<std::uint32_t>(b.team) | static_cast<std::uint32_t>(b.difficulty) << 8);
         h.add(b.nextThink);
         h.add(b.waves);
+        h.add(static_cast<std::uint32_t>(b.seenAir));
     }
     auto buildings = registry_.view<const Building>();
     for (auto e : buildings) {

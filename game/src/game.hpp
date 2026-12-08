@@ -39,6 +39,7 @@ struct GameOptions {
     bool forceMenu = false;       // show the start menu even in scripted runs (screenshots)
     bool noAi = false;            // nobody plays the other side (sandbox)
     sim::MapPreset map = sim::MapPreset::IronValley;
+    std::array<sim::Nation, 2> nations{sim::Nation::Varkov, sim::Nation::Vantor};  // you, the opponent
     std::uint32_t warmupTicks = 0;  // simulate before the first frame (screenshots, testing)
     std::optional<glm::vec2> lookAt;  // initial camera focus in metres
     float cameraHeight = 0.0f;        // initial camera height in metres (0 = default)
@@ -64,6 +65,9 @@ private:
     void issueStop();
     // The enemy unit drawn closest to a screen pixel (within a few pixels), if the player can see one.
     std::optional<std::uint32_t> pickEnemy(glm::vec2 pixel) const;
+    // One of our own transports under the cursor, for boarding orders.
+    std::optional<std::uint32_t> pickTransport(glm::vec2 pixel) const;
+    void issueUnload();
     void pruneSelection();
     void collectEvents();
     void buildEffects(float alpha);
@@ -128,7 +132,7 @@ private:
     // HUD buttons from the last drawn frame, for click handling.
     struct HudButton {
         glm::vec2 lo, hi;
-        enum class Action : std::uint8_t { Build, Train, Cancel, Autonomy, MenuMap, MenuStart, MenuWatch } action;
+        enum class Action : std::uint8_t { Build, Train, Cancel, Autonomy, MenuMap, MenuStart, MenuWatch, MenuNation } action;
         std::uint16_t kind = 0;
         bool enabled = true;
     };

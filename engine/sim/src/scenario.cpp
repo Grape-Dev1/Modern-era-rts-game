@@ -66,6 +66,7 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
     Rng rng(desc.seed);
     world.setVictoryEnabled(true);
     for (TeamId team = 0; team < 2; ++team) {
+        world.setNation(team, desc.nations[team]);
         if (desc.computerTeams & (1u << team)) world.addComputerPlayer(team, desc.difficulty);
         world.setSupply(team, kStartingSupply);
         FVec2 hq = findBuildingSpot(world, kHeadquarters, bases[team]);
@@ -73,7 +74,10 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
         // Starting squad between the HQ and the middle of the map.
         FVec2 toward = (size / 2_fx - hq).normalized();
         FVec2 rally = hq + toward * 30_fx;
-        const std::uint16_t squad[] = {kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kAtSoldier, kAtSoldier, kIfv};
+        const std::uint16_t varkov[] = {kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kAtSoldier, kAtSoldier, kIfv};
+        const std::uint16_t vantor[] = {kVantorRifleman, kVantorRifleman, kVantorRifleman, kVantorRifleman, kVantorRifleman,
+                                        kVantorRifleman, kMissileTeam, kMissileTeam, kScoutCar};
+        const auto& squad = desc.nations[team] == Nation::Vantor ? vantor : varkov;
         for (std::uint16_t kind : squad) world.spawnUnit(makeUnit(team, randomPassable(map, rng, rally, 10_fx), kind, toward));
     }
     // Supply points: two near each base, three in the contested middle (on Iron Valley: at the fords).
@@ -93,6 +97,7 @@ void spawnAirShow(World& world, const ScenarioDesc& desc) {
     Rng rng(desc.seed);
     world.setVictoryEnabled(true);
     for (TeamId team = 0; team < 2; ++team) world.setSupply(team, kStartingSupply);
+    world.setNation(0, Nation::Vantor);
     const FVec2 west{size.x * 0.2_fx, size.y * 0.5_fx};
     const FVec2 east{size.x * 0.8_fx, size.y * 0.5_fx};
     world.spawnBuilding(0, kHeadquarters, findBuildingSpot(world, kHeadquarters, west - FVec2{0_fx, 60_fx}), true);

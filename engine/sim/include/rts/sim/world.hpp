@@ -28,6 +28,7 @@ struct PlayerState {
     std::int32_t supply = 0;      // in hundredths, so income per tick stays a whole number
     std::int32_t income = 0;      // hundredths per tick, recomputed every tick
     bool defeated = false;
+    Nation nation = Nation::Varkov;
     std::int32_t supplyWhole() const { return supply / 100; }
     std::int32_t incomePerSecond() const { return income * 20 / 100; }
 };
@@ -83,6 +84,9 @@ public:
     // Economy and match.
     const PlayerState& player(TeamId team) const { return players_[team % kMaxTeams]; }
     void setSupply(TeamId team, std::int32_t whole) { players_[team % kMaxTeams].supply = whole * 100; }
+    // Match setup: which nation a team plays. It decides what the team can build and train.
+    void setNation(TeamId team, Nation nation) { players_[team % kMaxTeams].nation = nation; }
+    Nation nation(TeamId team) const { return players_[team % kMaxTeams].nation; }
     // Can `team` start a building of `kind` centred here? Checks ground, overlap and base range.
     bool canPlaceBuilding(TeamId team, std::uint16_t kind, FVec2 centre) const;
     // Snaps a building centre to the cell grid the way placement does.
@@ -136,6 +140,9 @@ private:
     void executeTrain(const Command& c);
     void executeSetRally(const Command& c);
     void executeCancelTrain(const Command& c);
+    void executeBoard(const Command& c);
+    void executeUnload(const Command& c);
+    void transportSystem();
     std::vector<entt::entity> ownedBuildings(const Command& c) const;
     void setFootprint(FVec2 centre, std::int32_t footprint, bool occupied);
     // Gives `units` (already checked to belong to the player) formation slots around `target`.
@@ -213,6 +220,7 @@ private:
         std::uint32_t nextThink = 0;
         std::uint32_t waves = 0;       // attack waves sent so far
         std::uint32_t lastWaveTick = 0;
+        bool seenAir = false;          // enemy aircraft spotted at some point: buy anti-air
     };
     std::vector<AiBrain> brains_;
     TeamId winner_ = kNoWinner;

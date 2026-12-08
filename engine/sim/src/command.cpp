@@ -23,7 +23,7 @@ bool readCommand(ByteReader& r, Command& out) {
     out.targetUnit = r.u32();
     out.param = r.u8();
     std::uint32_t n = r.u32();
-    if (!r.ok() || n > 100000 || out.type < CommandType::Move || out.type > CommandType::CancelTrain) return false;
+    if (!r.ok() || n > 100000 || out.type < CommandType::Move || out.type > CommandType::Unload) return false;
     out.units.resize(n);
     for (auto& id : out.units) id = r.u32();
     return r.ok();

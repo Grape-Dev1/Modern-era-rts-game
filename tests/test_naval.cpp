@@ -137,6 +137,7 @@ TEST_CASE("a dock must stand on the shore and launches boats onto the water") {
 
     auto dock = w.spawnBuilding(0, kDock, *site, true);
     w.setSupply(0, 2000);
+    w.setNation(0, Nation::Vantor);  // patrol boats are Vantor's
     Command train;
     train.tick = w.tick();
     train.player = 0;

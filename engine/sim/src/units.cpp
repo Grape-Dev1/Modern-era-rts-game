@@ -497,19 +497,133 @@ UnitDef makeDock() {
     return d;
 }
 
-const std::array<UnitDef, kUnitKindCount> kDefs = {
-    makeRifleman(), makeIfv(), makeTank(), makeAtSoldier(), makeArtillery(),
-    // Headquarters: the heart of the base. Lose it and you lose the match.
-    makeBuilding("Headquarters", 6000, 0, 0, 5),
-    makeBuilding("Barracks", 2500, 300, 30, 4),
-    makeBuilding("Vehicle Factory", 3500, 600, 45, 5),
-    makeAttackHelicopter(), makeTransportHelicopter(), makeStrikeJet(), makeAirSuperiorityJet(),
-    makeMobileAa(), makeFlakTrack(),
-    makeBuilding("Helipad", 2000, 500, 35, 4),
-    makeBuilding("Airfield", 4000, 900, 60, 8),
-    makePatrolBoat(), makeMissileBoat(), makeGunboat(),
-    makeDock(),
-};
+UnitDef makeVantorRifleman() {
+    UnitDef d = makeRifleman();
+    d.name = "Rifleman";
+    d.cost = 65;
+    d.weapons[0].name = "Carbine with optic";
+    d.weapons[0].range = 50_fx;
+    d.weapons[0].accuracyAtRange = 0.35_fx;
+    return d;
+}
+
+UnitDef makeMissileTeam() {
+    UnitDef d = makeRifleman();
+    d.name = "Missile Team";
+    d.maxSpeed = 3.6_fx;
+    d.cost = 160;
+    d.buildTicks = 12 * 20;
+    WeaponDef atgm;
+    atgm.name = "Fire-and-forget missile";
+    atgm.range = 75_fx;
+    atgm.reloadTicks = 120;
+    atgm.damage = 330;
+    atgm.damageType = DamageType::AntiTank;
+    atgm.accuracy = 0.9_fx;
+    atgm.accuracyAtRange = 0.8_fx;
+    atgm.splashRadius = 1.5_fx;
+    atgm.projectileSpeed = 140_fx;
+    atgm.fireOnMove = false;
+    atgm.targets = kTargetVehicles | kTargetBuildings;
+    WeaponDef manpads;
+    manpads.name = "Shoulder-fired AA missile";
+    manpads.range = 110_fx;
+    manpads.reloadTicks = 160;
+    manpads.damage = 300;
+    manpads.damageType = DamageType::AntiAir;
+    manpads.accuracy = 0.8_fx;
+    manpads.accuracyAtRange = 0.6_fx;
+    manpads.splashRadius = 2_fx;
+    manpads.projectileSpeed = 240_fx;
+    manpads.fireOnMove = false;
+    manpads.targets = kTargetAir;
+    d.weapons[0] = atgm;
+    d.weapons[1] = manpads;
+    d.weaponCount = 2;
+    return d;
+}
+
+UnitDef makeScoutCar() {
+    UnitDef d;
+    d.name = "Scout Car";
+    d.maxSpeed = 16_fx;
+    d.accel = 9_fx;
+    d.radius = 1.8_fx;
+    d.vision = 140_fx;  // sees far: spots for aircraft and missile boats
+    d.maxHp = 450;
+    d.armor = ArmorClass::Light;
+    d.cost = 150;
+    d.buildTicks = 10 * 20;
+    d.producedBy = kFactory;
+    WeaponDef hmg;
+    hmg.name = "Heavy machine gun";
+    hmg.range = 60_fx;
+    hmg.reloadTicks = 5;
+    hmg.damage = 12;
+    hmg.damageType = DamageType::SmallArms;
+    hmg.accuracy = 0.6_fx;
+    hmg.accuracyAtRange = 0.25_fx;
+    hmg.projectileSpeed = 450_fx;
+    hmg.targets = kTargetInfantry;
+    d.weapons[0] = hmg;
+    d.weaponCount = 1;
+    return d;
+}
+
+UnitDef makeLightTank() {
+    UnitDef d = makeTank();
+    d.name = "Light Tank";
+    d.maxSpeed = 12_fx;
+    d.accel = 7_fx;
+    d.maxHp = 1050;
+    d.cost = 360;
+    d.buildTicks = 20 * 20;
+    d.weapons[0].name = "105 mm gun";
+    d.weapons[0].damage = 360;
+    d.weapons[0].reloadTicks = 80;
+    d.weapons[0].accuracyAtRange = 0.65_fx;
+    return d;
+}
+
+std::uint8_t nationsOf(std::size_t kind) {
+    constexpr std::uint8_t kVarkov = nationBit(Nation::Varkov), kVantor = nationBit(Nation::Vantor);
+    switch (kind) {
+        case kRifleman:
+        case kIfv:
+        case kTank:
+        case kAtSoldier:
+        case kArtillery:
+        case kFlakTrack:
+        case kGunboat: return kVarkov;
+        case kHeadquarters:
+        case kBarracks:
+        case kFactory:
+        case kDock: return kVarkov | kVantor;
+        default: return kVantor;
+    }
+}
+
+std::array<UnitDef, kUnitKindCount> makeDefs() {
+    std::array<UnitDef, kUnitKindCount> d = {
+        makeRifleman(), makeIfv(), makeTank(), makeAtSoldier(), makeArtillery(),
+        // Headquarters: the heart of the base. Lose it and you lose the match.
+        makeBuilding("Headquarters", 6000, 0, 0, 5),
+        makeBuilding("Barracks", 2500, 300, 30, 4),
+        makeBuilding("Vehicle Factory", 3500, 600, 45, 5),
+        makeAttackHelicopter(), makeTransportHelicopter(), makeStrikeJet(), makeAirSuperiorityJet(),
+        makeMobileAa(), makeFlakTrack(),
+        makeBuilding("Helipad", 2000, 500, 35, 4),
+        makeBuilding("Airfield", 4000, 900, 60, 8),
+        makePatrolBoat(), makeMissileBoat(), makeGunboat(),
+        makeDock(),
+        makeVantorRifleman(), makeMissileTeam(), makeScoutCar(), makeLightTank(),
+    };
+    for (std::size_t k = 0; k < d.size(); ++k) d[k].nations = nationsOf(k);
+    d[kTransportHelicopter].carries = 8;
+    return d;
+}
+
+const std::array<UnitDef, kUnitKindCount> kDefs = makeDefs();
 
 }  // namespace
 

@@ -26,6 +26,7 @@ std::vector<std::byte> Replay::serialize() const {
     w.u8(static_cast<std::uint8_t>(scenario.mode));
     w.u8(scenario.computerTeams);
     w.u8(static_cast<std::uint8_t>(scenario.difficulty));
+    for (Nation n : scenario.nations) w.u8(static_cast<std::uint8_t>(n));
     w.u32(static_cast<std::uint32_t>(commands.size()));
     for (const auto& c : commands) writeCommand(w, c);
     w.u32(static_cast<std::uint32_t>(checksums.size()));
@@ -50,10 +51,16 @@ std::optional<Replay> Replay::deserialize(const std::vector<std::byte>& bytes) {
     rp.scenario.mode = static_cast<ScenarioMode>(r.u8());
     rp.scenario.computerTeams = r.u8();
     rp.scenario.difficulty = static_cast<AiDifficulty>(r.u8());
+    bool nationsOk = true;
+    for (Nation& n : rp.scenario.nations) {
+        std::uint8_t v = r.u8();
+        nationsOk = nationsOk && v < kNationCount;
+        n = static_cast<Nation>(v);
+    }
     if (!r.ok() || rp.world.map.width <= 0 || rp.world.map.height <= 0 || rp.world.map.width > 4096 ||
         rp.world.map.height > 4096 || rp.world.teams == 0 || rp.world.teams > 8 ||
         static_cast<std::uint8_t>(rp.scenario.mode) > 2 || static_cast<std::uint8_t>(rp.world.map.preset) > 1 ||
-        static_cast<std::uint8_t>(rp.scenario.difficulty) > 4)
+        static_cast<std::uint8_t>(rp.scenario.difficulty) > 4 || !nationsOk)
         return std::nullopt;
     std::uint32_t n = r.u32();
     for (std::uint32_t i = 0; i < n && r.ok(); ++i) {

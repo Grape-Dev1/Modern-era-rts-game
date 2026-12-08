@@ -128,7 +128,7 @@ void World::executeBuild(const Command& c) {
     if (c.player >= kMaxTeams || c.param >= kUnitKindCount || c.param == kHeadquarters) return;
     const UnitDef& def = unitDef(c.param);
     PlayerState& ps = players_[c.player];
-    if (!def.building || ps.defeated || ps.supply < def.cost * 100) return;
+    if (!def.building || ps.defeated || ps.supply < def.cost * 100 || !fieldedBy(c.param, ps.nation)) return;
     if (!canPlaceBuilding(c.player, c.param, c.target)) return;
     ps.supply -= def.cost * 100;
     spawnBuilding(c.player, c.param, c.target, false);
@@ -138,7 +138,7 @@ void World::executeTrain(const Command& c) {
     if (c.player >= kMaxTeams || c.param >= kUnitKindCount) return;
     const UnitDef& def = unitDef(c.param);
     PlayerState& ps = players_[c.player];
-    if (def.building || def.producedBy == kNoKind || ps.supply < def.cost * 100) return;
+    if (def.building || def.producedBy == kNoKind || ps.supply < def.cost * 100 || !fieldedBy(c.param, ps.nation)) return;
     // The selected building with the shortest queue takes the order.
     entt::entity best = entt::null;
     std::size_t bestLen = kMaxQueue;
