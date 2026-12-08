@@ -24,7 +24,7 @@ constexpr Fixed kMovingTargetPenalty = 0.85_fx;
 constexpr Fixed kMissSpread = 4_fx;
 
 // Suppression added to soldiers near an impact, by damage type.
-constexpr Fixed kSuppression[kDamageTypeCount] = {7_fx, 12_fx, 18_fx, 45_fx};
+constexpr Fixed kSuppression[kDamageTypeCount] = {7_fx, 12_fx, 18_fx, 45_fx, 6_fx};
 
 std::int32_t effectiveness(const WeaponDef& w, ArmorClass a) {
     return kDamageTable[static_cast<std::size_t>(w.damageType)][static_cast<std::size_t>(a)];
@@ -38,8 +38,7 @@ void World::buildCombatGrid() {
     combatants_.clear();
     auto view = registry_.view<const Transform, const Owner, const Health, const UnitKind>();
     for (auto e : view) {
-        combatants_.push_back({e, view.get<const Transform>(e).pos, view.get<const Owner>(e).team,
-                               unitDef(view.get<const UnitKind>(e).id).armor});
+        combatants_.push_back({e, view.get<const Transform>(e).pos, view.get<const Owner>(e).team, armorOf(e), airborne(e)});
     }
     bucketNext_.assign(combatants_.size(), -1);
     for (std::size_t i = 0; i < combatants_.size(); ++i) {
@@ -58,7 +57,7 @@ bool World::canEngage(TeamId team, FVec2 from, const WeaponDef& w, std::uint32_t
     const auto* tr = registry_.try_get<Transform>(t);
     const auto* kind = registry_.try_get<UnitKind>(t);
     if (!owner || !tr || !kind || !registry_.all_of<Health>(t) || owner->team == team) return false;
-    ArmorClass armor = unitDef(kind->id).armor;
+    ArmorClass armor = armorOf(t);
     // Never waste time on something this weapon cannot hurt (rifles against tanks or concrete).
     if (scaledDamage(w.damage, w.damageType, armor) <= 0) return false;
     if (!explicitOrder && !weaponWantsTarget(w, armor)) return false;
@@ -113,6 +112,10 @@ void World::targetingSystem() {
 
         combat.engaged = false;
         combat.mustStop = false;
+        if (const auto* ac = registry_.try_get<Aircraft>(e); ac && (ac->landed || (def.sortieShots > 0 && ac->ammo == 0))) {
+            combat.target.fill(kNoEntity);  // parked, or nothing left to shoot with
+            continue;
+        }
         for (std::size_t i = 0; i < def.weaponCount; ++i) {
             const WeaponDef& w = def.weapons[i];
             std::uint32_t& target = combat.target[i];
@@ -152,6 +155,7 @@ void World::attackOrderSystem() {
         const FVec2 pos = view.get<const Transform>(e).pos;
         const TeamId team = view.get<const Owner>(e).team;
         const UnitDef& def = unitDef(view.get<const UnitKind>(e).id);
+        if (def.air == AirRole::Jet) continue;  // jets fly their own strike runs (air.cpp)
 
         FVec2 goal;
         bool inRange = false;
@@ -196,6 +200,8 @@ void World::weaponSystem() {
         const auto* shooterSoldier = registry_.try_get<Soldier>(e);
         // Retreating soldiers run instead of shooting.
         const bool holdFire = shooterSoldier && shooterSoldier->behavior == Behavior::Retreat;
+        auto* aircraft = registry_.try_get<Aircraft>(e);
+        const bool noAmmo = aircraft && (aircraft->landed || (def.sortieShots > 0 && aircraft->ammo == 0));
 
         for (std::size_t i = 0; i < def.weaponCount; ++i) {
             auto& cooldown = combat.cooldown[i];
@@ -204,11 +210,12 @@ void World::weaponSystem() {
                 continue;
             }
             const WeaponDef& w = def.weapons[i];
-            if ((moving && !w.fireOnMove) || holdFire) continue;
+            if ((moving && !w.fireOnMove) || holdFire || noAmmo) continue;
 
             FVec2 aim;
             std::uint32_t targetId = kNoEntity;
             bool targetMoving = false;
+            bool targetAir = false;
             Fixed targetProtection = 1_fx;
             if (order && order->groundOnly && w.indirect) {
                 aim = order->ground;
@@ -222,6 +229,7 @@ void World::weaponSystem() {
                 aim = registry_.get<Transform>(t).pos;
                 if (const auto* v = registry_.try_get<Velocity>(t)) targetMoving = v->v.lengthSq() > 4_fx;
                 targetProtection = protection(t);
+                targetAir = airborne(t);
             }
 
             Fixed dist = (aim - tr.pos).length();
@@ -232,6 +240,7 @@ void World::weaponSystem() {
             p.team = team;
             p.shooterKind = kind;
             p.weapon = static_cast<std::uint8_t>(i);
+            p.air = targetAir;
             if (w.indirect) {
                 // Lobbed shell: lands somewhere around the aim point and hurts whatever is there.
                 FVec2 offset;
@@ -244,7 +253,7 @@ void World::weaponSystem() {
             } else {
                 Fixed t = w.range.raw() > 0 ? min(dist / w.range, 1_fx) : 0_fx;
                 Fixed chance = lerp(w.accuracy, w.accuracyAtRange, t);
-                if (moving) chance = chance * kMovingFirePenalty;
+                if (moving && !aircraft) chance = chance * kMovingFirePenalty;  // aircraft fire guided or stabilised weapons
                 if (targetMoving) chance = chance * kMovingTargetPenalty;
                 chance = chance * targetProtection;
                 // Suppressed soldiers fire wildly: at full suppression only half as well.
@@ -262,6 +271,7 @@ void World::weaponSystem() {
             auto shot = registry_.create();
             registry_.emplace<Projectile>(shot, p);
             cooldown = w.reloadTicks;
+            if (aircraft && def.sortieShots > 0 && aircraft->ammo > 0) --aircraft->ammo;
             events_.push_back({SimEvent::Type::Fire, tr.pos, team, kind, p.weapon, false});
         }
     }
@@ -281,7 +291,7 @@ void World::applyDamage(entt::entity target, std::int32_t damage, DamageType typ
     auto* hp = registry_.try_get<Health>(target);
     const auto* kind = registry_.try_get<UnitKind>(target);
     if (!hp || !kind || hp->hp <= 0) return;
-    std::int32_t dealt = scaledDamage(damage, type, unitDef(kind->id).armor);
+    std::int32_t dealt = scaledDamage(damage, type, armorOf(target));
     if (dealt <= 0) return;
     hp->hp -= dealt;
     if (auto* soldier = registry_.try_get<Soldier>(target)) {
@@ -318,7 +328,7 @@ void World::projectileSystem() {
                     for (std::int32_t i = bucketHead_[static_cast<std::size_t>(y * bucketsX_ + x)]; i != -1;
                          i = bucketNext_[static_cast<std::size_t>(i)]) {
                         const Combatant& cand = combatants_[static_cast<std::size_t>(i)];
-                        if (cand.team == p.team || (p.hits && idOf(cand.e) == p.target)) continue;
+                        if (cand.team == p.team || cand.air != p.air || (p.hits && idOf(cand.e) == p.target)) continue;
                         Fixed d2 = (cand.pos - p.to).lengthSq();
                         if (d2 >= r * r) continue;
                         Fixed falloff = (Fixed::one() - sqrt(d2) / r) * protection(cand.e);

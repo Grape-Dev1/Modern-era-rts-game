@@ -3,6 +3,7 @@ add_executable(rts_tests
     test_fixed.cpp
     test_flowfield.cpp
     test_combat.cpp
+    test_air.cpp
     test_soldier_ai.cpp
     test_determinism.cpp
     test_economy.cpp

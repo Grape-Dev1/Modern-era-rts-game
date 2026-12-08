@@ -96,7 +96,7 @@ TEST_CASE("buildings go up near the base only, cost supply and take time") {
     entt::entity barracks = entt::null;
     for (auto e : w.registry().view<Building, UnitKind>())
         if (w.registry().get<UnitKind>(e).id == kBarracks) barracks = e;
-    REQUIRE(barracks != entt::null);
+    REQUIRE((barracks != entt::null));
     CHECK_FALSE(w.registry().get<Building>(barracks).complete);
     // Its cells are blocked for movement now.
     CHECK(w.map().occupied(w.map().cellOf(w.registry().get<Transform>(barracks).pos)));

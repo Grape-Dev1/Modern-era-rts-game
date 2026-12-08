@@ -15,6 +15,7 @@ namespace rts::sim {
 enum class ScenarioMode : std::uint8_t {
     Battle = 0,    // two big armies, no bases: soak and determinism tests
     Skirmish = 1,  // headquarters, a few starting units, supply points; destroy the enemy HQ to win
+    AirShow = 2,   // air test: team 0's jets and helicopters attack team 1's armour and anti-air
 };
 
 struct ScenarioDesc {

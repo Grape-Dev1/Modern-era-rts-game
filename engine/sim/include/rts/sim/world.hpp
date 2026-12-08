@@ -144,6 +144,12 @@ private:
     void buildCombatGrid();
     void targetingSystem();
     void attackOrderSystem();
+    void airSystem();
+    // Nearest complete airfield (or other `homeKind` building) of `team`, or entt::null.
+    entt::entity findAirBase(TeamId team, std::uint16_t homeKind, FVec2 from) const;
+    // Aircraft in flight are only hit by weapons that can reach them; parked jets are soft targets.
+    bool airborne(entt::entity e) const;
+    ArmorClass armorOf(entt::entity e) const;
     void soldierAiSystem();
     void decide(entt::entity e, Soldier& soldier);
     // Effects of incoming fire landing at `at` on soldiers of teams other than `shooterTeam`.
@@ -187,6 +193,7 @@ private:
         FVec2 pos;
         TeamId team;
         ArmorClass armor;
+        bool air;
     };
     static constexpr std::int32_t kBucketCells = 4;  // bucket edge in map cells
     std::vector<Combatant> combatants_;

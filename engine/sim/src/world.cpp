@@ -44,6 +44,13 @@ entt::entity World::spawnUnit(const UnitSpawn& s) {
     registry_.emplace<UnitKind>(e, UnitKind{s.kind});
     registry_.emplace<Health>(e, Health{def.maxHp, def.maxHp});
     if (def.weaponCount > 0) registry_.emplace<Combat>(e);
+    if (def.air != AirRole::None) {
+        Aircraft ac;
+        ac.ammo = def.sortieShots;
+        ac.anchor = pos;
+        ac.waypoint = pos;
+        registry_.emplace<Aircraft>(e, ac);
+    }
     if (def.infantry) {
         Soldier soldier;
         soldier.thinkIn = static_cast<std::uint16_t>(1 + idOf(e) % 10);  // spread decisions over ticks
@@ -64,6 +71,7 @@ void World::step() {
     buildCombatGrid();
     targetingSystem();
     attackOrderSystem();
+    airSystem();
     soldierAiSystem();
     movementSystem();
     weaponSystem();
@@ -138,8 +146,15 @@ void World::executeAttack(const Command& c) {
     entt::entity target = entityOf(c.targetUnit);
     if (!registry_.valid(target) || !registry_.all_of<Health, Owner>(target)) return;
     if (registry_.get<Owner>(target).team == c.player) return;  // no friendly fire orders
+    const ArmorClass armor = armorOf(target);
     for (entt::entity e : ownedUnits(c)) {
         if (!registry_.all_of<Combat>(e)) continue;
+        // Units that cannot hurt the target (a tank against a helicopter) ignore the order.
+        const UnitDef& def = unitDef(registry_.get<UnitKind>(e).id);
+        bool canHurt = false;
+        for (std::size_t i = 0; i < def.weaponCount; ++i)
+            canHurt = canHurt || scaledDamage(def.weapons[i].damage, def.weapons[i].damageType, armor) > 0;
+        if (!canHurt) continue;
         registry_.remove<MoveOrder>(e);
         registry_.remove<AttackMove>(e);
         registry_.emplace_or_replace<AttackOrder>(e, AttackOrder{c.targetUnit, {}, false, 0});
@@ -259,57 +274,80 @@ void World::movementSystem() {
         tr.prevPos = tr.pos;
 
         FVec2 desired{};
-        bool holdForCombat = false;
-        if (const auto* combat = registry_.try_get<Combat>(e)) {
-            holdForCombat = combat->engaged && (combat->mustStop || registry_.all_of<AttackMove>(e));
-        }
-        Fixed speedScale = 1_fx;
-        const auto* soldier = registry_.try_get<Soldier>(e);
-        if (soldier) {
-            switch (soldier->behavior) {
-                case Behavior::Prone:
-                case Behavior::InCover:
-                case Behavior::WaitForBackup: holdForCombat = true; break;
-                case Behavior::Retreat: speedScale = 1.25_fx; holdForCombat = false; break;
-                default: break;
-            }
-        }
-        auto* mo = holdForCombat ? nullptr : registry_.try_get<MoveOrder>(e);
-        if (soldier && soldier->behavior == Behavior::TakeCover) {
-            // Dash straight to the chosen cover; the player's order waits until the soldier leaves it.
-            mo = nullptr;
-            FVec2 to = soldier->spot - tr.pos;
-            Fixed dist = to.length();
-            if (dist > 0.3_fx) desired = to / dist * min(mob.maxSpeed * 1.25_fx, dist * 3);
-        }
-        if (mo) {
-            FVec2 toSlot = mo->slot - tr.pos;
-            Fixed dist = toSlot.length();
-            bool done = dist < kArriveDistance;
-            if (!done) {
-                if (dist + kProgressEpsilon < mo->bestDist) {
-                    mo->bestDist = dist;
-                    mo->ticksWithoutProgress = 0;
-                } else {
-                    ++mo->ticksWithoutProgress;
+        const auto* aircraft = registry_.try_get<Aircraft>(e);
+        if (aircraft && unitDef(registry_.get<UnitKind>(e).id).air == AirRole::Jet) {
+            // Jets keep their speed and bank toward the waypoint the air system picked.
+            if (aircraft->landed) {
+                vel.v = {};
+            } else {
+                FVec2 heading = vel.v.lengthSq() > 0_fx ? vel.v.normalized() : tr.facing;
+                FVec2 want = (aircraft->waypoint - tr.pos).normalized();
+                if (want.lengthSq() == 0_fx) want = heading;
+                if (heading.dot(want) < -0.5_fx) {
+                    // Turning around: bank to the side the waypoint is on.
+                    FVec2 left{-heading.y, heading.x};
+                    want = left.dot(want) >= 0_fx ? left : -left;
                 }
-                bool nearGoal = (mo->goal - tr.pos).lengthSq() < mo->directRadius * mo->directRadius;
-                if ((nearGoal && mo->ticksWithoutProgress > kStuckNearTicks) || mo->ticksWithoutProgress > kGiveUpTicks) done = true;
-
+                FVec2 dir = (heading * 12_fx + want).normalized();
+                Fixed speed = min(mob.maxSpeed, vel.v.length() + mob.accel * kDt);
+                vel.v = dir * speed;
+            }
+            scratch_.push_back({e, tr.pos + vel.v * kDt, {}, mob.radius, mob.layer});
+            continue;
+        }
+            bool holdForCombat = false;
+            if (const auto* combat = registry_.try_get<Combat>(e)) {
+                holdForCombat = combat->engaged && (combat->mustStop || registry_.all_of<AttackMove>(e));
+            }
+            Fixed speedScale = 1_fx;
+            const auto* soldier = registry_.try_get<Soldier>(e);
+            if (soldier) {
+                switch (soldier->behavior) {
+                    case Behavior::Prone:
+                    case Behavior::InCover:
+                    case Behavior::WaitForBackup: holdForCombat = true; break;
+                    case Behavior::Retreat: speedScale = 1.25_fx; holdForCombat = false; break;
+                    default: break;
+                }
+            }
+            auto* mo = holdForCombat ? nullptr : registry_.try_get<MoveOrder>(e);
+            if (soldier && soldier->behavior == Behavior::TakeCover) {
+                // Dash straight to the chosen cover; the player's order waits until the soldier leaves it.
+                mo = nullptr;
+                FVec2 to = soldier->spot - tr.pos;
+                Fixed dist = to.length();
+                if (dist > 0.3_fx) desired = to / dist * min(mob.maxSpeed * 1.25_fx, dist * 3);
+            }
+            if (mo) {
+                FVec2 toSlot = mo->slot - tr.pos;
+                Fixed dist = toSlot.length();
+                bool done = dist < kArriveDistance;
                 if (!done) {
-                    FVec2 dir{};
-                    if (!nearGoal && mo->field) dir = mo->field->direction(map_.cellOf(tr.pos));
-                    if (dir.lengthSq() == 0_fx) dir = toSlot / dist;
-                    Fixed speed = min(mob.maxSpeed * speedScale, dist * 2);  // slow down on arrival
-                    desired = dir * speed;
+                    if (dist + kProgressEpsilon < mo->bestDist) {
+                        mo->bestDist = dist;
+                        mo->ticksWithoutProgress = 0;
+                    } else {
+                        ++mo->ticksWithoutProgress;
+                    }
+                    bool nearGoal = (mo->goal - tr.pos).lengthSq() < mo->directRadius * mo->directRadius;
+                    if ((nearGoal && mo->ticksWithoutProgress > kStuckNearTicks) || mo->ticksWithoutProgress > kGiveUpTicks) done = true;
+
+                    if (!done) {
+                        FVec2 dir{};
+                        if (!nearGoal && mo->field) dir = mo->field->direction(map_.cellOf(tr.pos));
+                        if (dir.lengthSq() == 0_fx) dir = toSlot / dist;
+                        Fixed speed = min(mob.maxSpeed * speedScale, dist * 2);  // slow down on arrival
+                        // Helicopters carry a lot of speed: start braking early enough to stop on the spot.
+                        if (mob.layer == MoveLayer::Air) speed = min(speed, sqrt(mob.accel * dist * 2) * 0.8_fx);
+                        desired = dir * speed;
+                    }
+                }
+                if (done) {
+                    registry_.remove<MoveOrder>(e);
+                    registry_.remove<AttackMove>(e);
+                    desired = {};
                 }
             }
-            if (done) {
-                registry_.remove<MoveOrder>(e);
-                registry_.remove<AttackMove>(e);
-                desired = {};
-            }
-        }
 
         FVec2 dv = (desired - vel.v).clampedLength(mob.accel * kDt);
         vel.v += dv;
@@ -425,6 +463,17 @@ std::uint64_t World::computeChecksum() const {
                 h.add(combat->target[i]);
             }
         }
+    }
+    auto aircraft = registry_.view<const Aircraft>();
+    for (auto e : aircraft) {
+        const auto& ac = aircraft.get<const Aircraft>(e);
+        h.add(idOf(e));
+        h.add(static_cast<std::uint32_t>(ac.ammo) | static_cast<std::uint32_t>(ac.landed) << 8 |
+              static_cast<std::uint32_t>(ac.returning) << 9 | static_cast<std::uint32_t>(ac.hasAnchor) << 10 |
+              static_cast<std::uint32_t>(ac.passing) << 11 | static_cast<std::uint32_t>(ac.rearmLeft) << 16);
+        h.add(ac.waypoint.x.raw());
+        h.add(ac.waypoint.y.raw());
+        h.add(ac.home);
     }
     auto soldiers = registry_.view<const Soldier>();
     for (auto e : soldiers) {

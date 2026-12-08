@@ -25,6 +25,12 @@ glm::vec3 unitSize(std::uint16_t kind) {
         case sim::kAtSoldier: return {1.4f, 2.0f, 1.4f};
         case sim::kIfv: return {3.4f, 2.6f, 7.0f};
         case sim::kArtillery: return {3.4f, 3.0f, 8.5f};
+        case sim::kAttackHelicopter: return {2.2f, 2.6f, 13.0f};
+        case sim::kTransportHelicopter: return {3.0f, 3.4f, 15.0f};
+        case sim::kStrikeJet: return {2.4f, 2.2f, 15.0f};
+        case sim::kAirSuperiorityJet: return {2.2f, 2.2f, 16.0f};
+        case sim::kMobileAa: return {3.4f, 3.2f, 7.0f};
+        case sim::kFlakTrack: return {3.2f, 2.6f, 6.5f};
         default: return {3.8f, 2.4f, 8.0f};
     }
 }
@@ -51,14 +57,23 @@ glm::vec4 teamColor(sim::TeamId team) {
 // RTS camera (the style guide allows 10-30 percent exaggeration for readability).
 float modelScale(std::uint16_t kind) { return isInfantryKind(kind) ? 1.3f : 1.0f; }
 
+// Model file for a unit kind, or nullptr while the kind is still drawn with boxes.
 const char* modelFile(std::uint16_t kind) {
     switch (kind) {
         case sim::kRifleman: return "models/varkov/rifleman.glb";
         case sim::kAtSoldier: return "models/varkov/at_soldier.glb";
         case sim::kIfv: return "models/varkov/ifv.glb";
         case sim::kArtillery: return "models/varkov/spg.glb";
-        default: return "models/varkov/mbt_heavy.glb";
+        case sim::kTank: return "models/varkov/mbt_heavy.glb";
+        default: return nullptr;
     }
+}
+
+// Height above the ground an aircraft is drawn at (0 on the ground or for ground units).
+float flightHeight(const entt::registry& reg, entt::entity e, std::uint16_t kind) {
+    const auto* ac = reg.try_get<sim::Aircraft>(e);
+    if (!ac || ac->landed) return 0.0f;
+    return sim::unitDef(kind).altitude.toFloat();
 }
 
 const char* autonomyName(sim::Autonomy a) {
@@ -91,7 +106,7 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
 
     // Interactive skirmish without a difficulty on the command line: show the start menu
     // (over a live preview of the map) and start the real match from there.
-    menu_ = options.forceMenu || (options.frames == 0 && options.replayPath.empty() && !options.battle && !options.difficulty && !options.noAi && !options.watchAi);
+    menu_ = options.forceMenu || (options.frames == 0 && options.replayPath.empty() && !options.battle && !options.airShow && !options.difficulty && !options.noAi && !options.watchAi);
     startMatch(options.difficulty.value_or(sim::AiDifficulty::Normal), options.map);
 }
 
@@ -100,7 +115,9 @@ void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
     sim::WorldConfig config;
     sim::ScenarioDesc scenario{options.unitsPerTeam, options.seed + 1,
                                options.battle ? sim::ScenarioMode::Battle : sim::ScenarioMode::Skirmish};
-    if (!options.battle) {
+    if (options.airShow) {
+        scenario.mode = sim::ScenarioMode::AirShow;
+    } else if (!options.battle) {
         // Team 1 is the computer; with --watch both sides are.
         scenario.computerTeams = options.noAi ? 0 : (options.watchAi ? 3 : 2);
         scenario.difficulty = difficulty;
@@ -228,6 +245,7 @@ void Game::loadUnitModels() {
     std::string dir = options_.assetDir;
     if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
     for (std::uint16_t kind = 0; kind < kUnitKinds; ++kind) {
+        if (!modelFile(kind)) continue;
         std::string path = dir + modelFile(kind);
         assets::LoadResult r = assets::loadGltf(path);
         if (!r.model) {
@@ -290,7 +308,8 @@ std::optional<std::uint32_t> Game::pickEnemy(glm::vec2 pixel) const {
         const auto& tr = view.get<const sim::Transform>(e);
         if (view.get<const sim::Owner>(e).team == kLocalPlayer || !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
         float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
-        float lift = isInfantryKind(view.get<const sim::UnitKind>(e).id) ? 1.0f : 1.5f;
+        std::uint16_t pk = view.get<const sim::UnitKind>(e).id;
+        float lift = (isInfantryKind(pk) ? 1.0f : 1.5f) + flightHeight(reg, e, pk);
         glm::vec2 sp;
         if (!camera_.worldToScreen({x, terrainHeight(x, z) + lift, z}, vp, sp)) continue;
         float d = glm::length(sp - pixel);
@@ -386,7 +405,8 @@ void Game::collectEvents() {
         switch (ev.type) {
             case sim::SimEvent::Type::Fire:
                 fx.type = Effect::Type::MuzzleFlash;
-                fx.pos.y += isInfantryKind(ev.kind) ? 1.5f : 2.2f;
+                fx.pos.y += sim::unitDef(ev.kind).air != sim::AirRole::None ? sim::unitDef(ev.kind).altitude.toFloat()
+                                                                           : (isInfantryKind(ev.kind) ? 1.5f : 2.2f);
                 fx.life = 0.08f;
                 fx.size = w.damageType == sim::DamageType::SmallArms ? 0.4f : (w.indirect ? 2.2f : 1.2f);
                 fx.color = kFlashColor;
@@ -448,8 +468,15 @@ void Game::buildEffects(float alpha) {
         const sim::WeaponDef& w = sim::unitDef(pr.shooterKind).weapons[pr.weapon];
         float total = static_cast<float>(pr.totalTicks);
         float progress = std::clamp((total - static_cast<float>(pr.ticksLeft) - 1.0f + alpha) / total, 0.0f, 1.0f);
-        float fromH = terrainHeight(pr.from.x.toFloat(), pr.from.y.toFloat()) + (isInfantryKind(pr.shooterKind) ? 1.5f : 2.2f);
+        const sim::UnitDef& shooter = sim::unitDef(pr.shooterKind);
+        float fromH = terrainHeight(pr.from.x.toFloat(), pr.from.y.toFloat()) +
+                      (shooter.air != sim::AirRole::None ? shooter.altitude.toFloat() : (isInfantryKind(pr.shooterKind) ? 1.5f : 2.2f));
         float toH = terrainHeight(pr.to.x.toFloat(), pr.to.y.toFloat()) + 1.0f;
+        if (pr.air) {
+            // Shooting at an aircraft: aim up at it (or where it was, if it has gone).
+            entt::entity t = sim::World::entityOf(pr.target);
+            toH += reg.valid(t) && reg.all_of<sim::UnitKind>(t) ? flightHeight(reg, t, reg.get<sim::UnitKind>(t).id) : 25.0f;
+        }
         float y = fromH + (toH - fromH) * progress + pr.arcHeight.toFloat() * 4.0f * progress * (1.0f - progress);
         glm::vec2 dir = glm::vec2{pr.to.x.toFloat(), pr.to.y.toFloat()} - glm::vec2{pr.from.x.toFloat(), pr.from.y.toFloat()};
         float yaw = std::atan2(dir.x, dir.y);
@@ -575,6 +602,16 @@ std::vector<Part> buildingParts(std::uint16_t kind) {
             return {{{0, 0, 0}, {17, 5, 17}, 0},       {{0, 5, -1}, {12, 3.5f, 11}, 0},   {{-5.5f, 0, -5.5f}, {4, 14, 4}, 1},
                     {{0, 8.5f, -1}, {9, 0.4f, 8}, 2},  {{-5.5f, 14, -5.5f}, {0.3f, 9, 0.3f}, 3}, {{3, 8.5f, 4}, {2.5f, 1.2f, 2.5f}, 3},
                     {{0, 1.2f, 8.6f}, {6, 2.4f, 0.3f}, 4}, {{6, 5, 6}, {3.5f, 0.6f, 3.5f}, 2}};
+        case sim::kHelipad:
+            // Concrete pad with a big team-coloured H, a fuel tank and a small tower.
+            return {{{0, 0, 0}, {15, 0.6f, 15}, 0},        {{-3, 0.6f, 0}, {1.2f, 0.1f, 7}, 2}, {{3, 0.6f, 0}, {1.2f, 0.1f, 7}, 2},
+                    {{0, 0.6f, 0}, {6, 0.1f, 1.2f}, 2},     {{6, 0, 6}, {2.5f, 6, 2.5f}, 1},       {{6, 6, 6}, {3.5f, 2, 3.5f}, 4},
+                    {{-6, 0, 6}, {2.5f, 2.5f, 2.5f}, 3}};
+        case sim::kAirfield:
+            // Runway with a centre line, apron, hangar and control tower.
+            return {{{-4, 0, 0}, {9, 0.4f, 31}, 1},           {{-4, 0.4f, 0}, {0.6f, 0.05f, 26}, 0}, {{8, 0, 4}, {14, 0.4f, 22}, 0},
+                    {{9, 0.4f, -9}, {12, 7, 9}, 3},             {{9, 7.4f, -9}, {12.6f, 0.6f, 9.6f}, 2}, {{13, 0.4f, 11}, {3, 11, 3}, 0},
+                    {{13, 11.4f, 11}, {4.5f, 2.5f, 4.5f}, 4}};
         case sim::kBarracks:
             return {{{0, 0, 3.5f}, {14, 4, 5.5f}, 0}, {{0, 0, -3.5f}, {14, 4, 5.5f}, 0}, {{0, 4, 3.5f}, {14.4f, 0.5f, 6}, 1},
                     {{0, 4, -3.5f}, {14.4f, 0.5f, 6}, 1}, {{0, 4.5f, 3.5f}, {4, 0.2f, 3}, 2}, {{-6, 0, 0}, {1.5f, 6, 1.5f}, 3},
@@ -766,16 +803,16 @@ void Game::buildHud() {
             hud.text({bx, lo.y + 10}, "BUILD", 2.0f, fg);
             hud.text({bx, lo.y + 32}, "NEAR YOUR BASE", 1.5f, dim);
             bx = 150;
-            const std::uint16_t menu[2] = {sim::kBarracks, sim::kFactory};
-            const char* keys[2] = {"[B] ", "[V] "};
-            for (int i = 0; i < 2; ++i) {
+            const std::uint16_t menu[4] = {sim::kBarracks, sim::kFactory, sim::kHelipad, sim::kAirfield};
+            const char* keys[4] = {"[B] ", "[V] ", "[K] ", "[J] "};
+            for (int i = 0; i < 4; ++i) {
                 const sim::UnitDef& d = sim::unitDef(menu[i]);
                 std::snprintf(buf, sizeof(buf), "%s%d SUPPLY  %ds", keys[i], d.cost, d.buildTicks / 20);
                 bool can = me.supplyWhole() >= d.cost;
                 glm::vec2 blo{bx, lo.y + 10};
-                hud.button(blo, {200, 46}, d.name, buf, mouse, can);
-                buttons_.push_back({blo, blo + glm::vec2(200, 46), HudButton::Action::Build, menu[i], can});
-                bx += 208;
+                hud.button(blo, {184, 46}, d.name, buf, mouse, can);
+                buttons_.push_back({blo, blo + glm::vec2(184, 46), HudButton::Action::Build, menu[i], can});
+                bx += 192;
             }
             hud.text({bx + 20, lo.y + 14}, placing_ ? "LEFT CLICK TO PLACE, RIGHT CLICK TO CANCEL, SHIFT TO PLACE MORE"
                                                     : "SELECT A BUILDING TO TRAIN UNITS. CAPTURE SUPPLY POINTS WITH INFANTRY.",
@@ -822,7 +859,7 @@ void Game::buildHealthBars() {
         bool bld = sim::isBuilding(kind);
         float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
         glm::vec2 sp;
-        if (!camera_.worldToScreen({x, terrainHeight(x, z) + (inf ? 2.8f : (bld ? 14.0f : 4.0f)), z}, vp, sp)) continue;
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + (inf ? 2.8f : (bld ? 14.0f : 4.0f)) + flightHeight(reg, e, kind), z}, vp, sp)) continue;
         float w = inf ? 16.0f : (bld ? 60.0f : 30.0f);
         float frac = std::clamp(static_cast<float>(hp.hp) / static_cast<float>(hp.maxHp), 0.0f, 1.0f);
         glm::vec2 lo{sp.x - w * 0.5f, sp.y - 2.0f}, hi{sp.x + w * 0.5f, sp.y + 2.0f};
@@ -885,7 +922,9 @@ void Game::handleSelection() {
         const auto& tr = view.get<const sim::Transform>(e);
         float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
         glm::vec2 s;
-        if (!camera_.worldToScreen({x, terrainHeight(x, z) + 1.0f, z}, vp, s)) continue;
+        float up = 1.0f;
+        if (const auto* k = reg.try_get<sim::UnitKind>(e)) up += flightHeight(reg, e, k->id);
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + up, z}, vp, s)) continue;
         std::uint32_t id = sim::World::idOf(e);
         if (click) {
             float d = glm::length(s - end);
@@ -985,6 +1024,8 @@ void Game::handleInput(float dt) {
 
     if (input_.pressed(SDL_SCANCODE_B)) startPlacement(sim::kBarracks);
     if (input_.pressed(SDL_SCANCODE_V)) startPlacement(sim::kFactory);
+    if (input_.pressed(SDL_SCANCODE_K)) startPlacement(sim::kHelipad);
+    if (input_.pressed(SDL_SCANCODE_J)) startPlacement(sim::kAirfield);
     if (input_.pressed(SDL_SCANCODE_BACKSPACE)) cancelTrain();
     if (placing_) {
         if (input_.pressed(MouseButton::Right) || input_.pressed(SDL_SCANCODE_ESCAPE)) {
@@ -1094,7 +1135,25 @@ void Game::buildFrame(float alpha) {
         float yaw = std::atan2(tr.facing.x.toFloat(), tr.facing.y.toFloat());
         std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
         float sel = selectedSet_.count(sim::World::idOf(e)) ? 1.0f : 0.0f;
-        glm::vec4 posYaw(x, terrainHeight(x, z), z, yaw);
+        const float ground = terrainHeight(x, z);
+        const float alt = flightHeight(reg, e, kind);
+        glm::vec4 posYaw(x, ground + alt, z, yaw);
+        if (alt > 0.0f) {
+            // Aircraft: a shadow on the ground under them so their position reads from any angle,
+            // wings for jets and spinning rotors for helicopters.
+            glm::vec3 sz = unitSize(kind);
+            const sim::UnitDef& ad = sim::unitDef(kind);
+            float span = ad.air == sim::AirRole::Jet ? 11.0f : sz.x;
+            instances_.push_back({glm::vec4(x, ground + 0.15f, z, yaw), glm::vec4(span, 0.05f, sz.z, 0.0f), {0.05f, 0.06f, 0.05f, 1.0f}});
+            if (ad.air == sim::AirRole::Jet) {
+                instances_.push_back({glm::vec4(x, ground + alt + 0.6f, z, yaw), glm::vec4(11.0f, 0.3f, 4.5f, sel), unitColor(team, kind)});
+            } else {
+                float spin = time_ * 25.0f + static_cast<float>(sim::World::idOf(e));
+                float rotor = kind == sim::kTransportHelicopter ? 15.0f : 12.0f;
+                for (float r : {0.0f, 1.5707963f})
+                    instances_.push_back({glm::vec4(x, ground + alt + sz.y + 0.2f, z, spin + r), glm::vec4(rotor, 0.08f, 0.35f, 0.0f), {0.12f, 0.12f, 0.12f, 1.0f}});
+            }
+        }
         // Prone soldiers are drawn flattened until skinned animation lands.
         const auto* soldier = reg.try_get<sim::Soldier>(e);
         float squash = soldier && soldier->behavior == sim::Behavior::Prone ? 0.3f : 1.0f;

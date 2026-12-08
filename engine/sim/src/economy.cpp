@@ -52,6 +52,7 @@ bool World::canPlaceBuilding(TeamId team, std::uint16_t kind, FVec2 rawCentre) c
     const Fixed half = map_.cellSize() * n / 2 + 1_fx;
     auto units = registry_.view<const Transform, const Mobility>();
     for (auto e : units) {
+        if (units.get<const Mobility>(e).layer == MoveLayer::Air && airborne(e)) continue;  // flying overhead
         FVec2 d = units.get<const Transform>(e).pos - centre;
         if (abs(d.x) < half && abs(d.y) < half) return false;
     }
@@ -180,6 +181,7 @@ void World::productionSystem() {
         std::uint16_t kind;
         FVec2 at;
         FVec2 rally;
+        entt::entity from;
     };
     std::vector<Spawn> spawns;
     auto view = registry_.view<Building, const Transform, const Owner, const UnitKind>();
@@ -196,7 +198,8 @@ void World::productionSystem() {
         if (dir.lengthSq() == 0_fx) dir = {0_fx, 1_fx};
         FVec2 door = map_.clampToMap(centre + dir * (map_.cellSize() * n / 2 + 4_fx));
         door = map_.cellCenter(nearestPassable(map_, MoveLayer::Land, map_.cellOf(door)));
-        spawns.push_back({view.get<const Owner>(e).team, b.queue.front(), door, b.rally});
+        if (unit.air == AirRole::Jet) door = centre;  // jets roll out onto their own runway
+        spawns.push_back({view.get<const Owner>(e).team, b.queue.front(), door, b.rally, e});
         b.queue.erase(b.queue.begin());
     }
     for (const Spawn& s : spawns) {
@@ -206,6 +209,13 @@ void World::productionSystem() {
         us.pos = s.at;
         us.facing = s.rally - s.at;
         entt::entity u = spawnUnit(us);
+        if (unitDef(s.kind).air == AirRole::Jet) {
+            // A new jet waits on its airfield, armed, until it is given a job.
+            auto& ac = registry_.get<Aircraft>(u);
+            ac.landed = true;
+            ac.home = idOf(s.from);
+            continue;
+        }
         orderMove({u}, s.rally, true);
     }
 }

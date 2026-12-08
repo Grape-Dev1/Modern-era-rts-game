@@ -85,11 +85,53 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
     for (const auto& sp : spots) world.spawnCapturePoint({size.x * sp[0], size.y * sp[1]});
 }
 
+// A small, fixed air battle for looking at aircraft and testing them end to end: team 0 has an
+// airfield, jets and helicopters; team 1 has a base with armour and anti-air across the map.
+void spawnAirShow(World& world, const ScenarioDesc& desc) {
+    const Map& map = world.map();
+    const FVec2 size{map.worldWidth(), map.worldHeight()};
+    Rng rng(desc.seed);
+    world.setVictoryEnabled(true);
+    for (TeamId team = 0; team < 2; ++team) world.setSupply(team, kStartingSupply);
+    const FVec2 west{size.x * 0.2_fx, size.y * 0.5_fx};
+    const FVec2 east{size.x * 0.8_fx, size.y * 0.5_fx};
+    world.spawnBuilding(0, kHeadquarters, findBuildingSpot(world, kHeadquarters, west - FVec2{0_fx, 60_fx}), true);
+    entt::entity field = world.spawnBuilding(0, kAirfield, findBuildingSpot(world, kAirfield, west + FVec2{0_fx, 40_fx}), true);
+    world.spawnBuilding(0, kHelipad, findBuildingSpot(world, kHelipad, west + FVec2{50_fx, -10_fx}), true);
+    world.spawnBuilding(1, kHeadquarters, findBuildingSpot(world, kHeadquarters, east + FVec2{40_fx, 0_fx}), true);
+
+    const FVec2 fieldPos = world.registry().get<Transform>(field).pos;
+    std::vector<std::uint32_t> air;
+    for (int i = 0; i < 3; ++i) {
+        entt::entity jet = world.spawnUnit(makeUnit(0, fieldPos, kStrikeJet, {1_fx, 0_fx}));
+        air.push_back(World::idOf(jet));
+    }
+    for (int i = 0; i < 2; ++i) air.push_back(World::idOf(world.spawnUnit(makeUnit(0, fieldPos, kAirSuperiorityJet, {1_fx, 0_fx}))));
+    for (int i = 0; i < 4; ++i)
+        air.push_back(World::idOf(world.spawnUnit(makeUnit(0, randomPassable(map, rng, west + FVec2{70_fx, 0_fx}, 15_fx), kAttackHelicopter, {1_fx, 0_fx}))));
+    const std::uint16_t defenders[] = {kTank, kTank, kTank, kTank, kIfv, kIfv, kFlakTrack, kFlakTrack, kMobileAa, kRifleman, kRifleman, kRifleman};
+    for (std::uint16_t kind : defenders) world.spawnUnit(makeUnit(1, randomPassable(map, rng, east, 25_fx), kind, {-1_fx, 0_fx}));
+    // Team 1 also has a helicopter on patrol for the fighters to find.
+    world.spawnUnit(makeUnit(1, randomPassable(map, rng, east - FVec2{40_fx, 0_fx}, 10_fx), kTransportHelicopter, {-1_fx, 0_fx}));
+
+    Command attack;
+    attack.tick = 2;
+    attack.player = 0;
+    attack.type = CommandType::AttackMove;
+    attack.units = air;
+    attack.target = east;
+    world.schedule(attack);
+}
+
 }  // namespace
 
 void spawnScenario(World& world, const ScenarioDesc& desc) {
     if (desc.mode == ScenarioMode::Skirmish) {
         spawnSkirmish(world, desc);
+        return;
+    }
+    if (desc.mode == ScenarioMode::AirShow) {
+        spawnAirShow(world, desc);
         return;
     }
     Rng rng(desc.seed);

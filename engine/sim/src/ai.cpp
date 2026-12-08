@@ -185,7 +185,7 @@ void World::think(AiBrain& brain) {
         std::uint16_t best = kNoKind;
         std::int32_t bestDeficit = -1000000;
         for (std::uint16_t k = 0; k < kUnitKindCount; ++k) {
-            if (unitDef(k).producedBy != b.kind) continue;
+            if (unitDef(k).producedBy != b.kind || targetShare(k) == 0) continue;
             std::int32_t deficit = targetShare(k) * (armyTotal + 1) - count[k] * 100;
             if (deficit > bestDeficit) {
                 bestDeficit = deficit;

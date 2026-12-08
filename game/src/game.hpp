@@ -33,6 +33,7 @@ struct GameOptions {
     std::string assetDir;         // folder with models/ (unit .glb files)
     bool useModels = true;        // false = draw the M1 placeholder boxes
     bool battle = false;          // M1/M2 mass battle instead of a skirmish with bases
+    bool airShow = false;        // the small air battle scenario (implies no menu)
     std::optional<sim::AiDifficulty> difficulty;  // skip the start menu with this opponent
     bool watchAi = false;         // computer plays both sides
     bool forceMenu = false;       // show the start menu even in scripted runs (screenshots)

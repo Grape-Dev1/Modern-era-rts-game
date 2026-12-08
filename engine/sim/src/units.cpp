@@ -89,7 +89,7 @@ UnitDef makeIfv() {
     cannon.accuracyAtRange = 0.35_fx;
     cannon.splashRadius = 1_fx;
     cannon.projectileSpeed = 500_fx;
-    cannon.targets = kTargetAll;
+    cannon.targets = kTargetAll | kTargetAir;  // can fire on low-flying helicopters
     WeaponDef atgm;
     atgm.name = "Guided missile";
     atgm.range = 80_fx;
@@ -179,6 +179,192 @@ UnitDef makeArtillery() {
     return d;
 }
 
+UnitDef makeAttackHelicopter() {
+    UnitDef d;
+    d.name = "Attack Helicopter";
+    d.maxSpeed = 22_fx;
+    d.accel = 10_fx;
+    d.radius = 3_fx;
+    d.layer = MoveLayer::Air;
+    d.air = AirRole::Helicopter;
+    d.altitude = 18_fx;
+    d.vision = 90_fx;
+    d.maxHp = 650;
+    d.armor = ArmorClass::Aircraft;
+    d.cost = 550;
+    d.buildTicks = 25 * 20;
+    d.producedBy = kHelipad;
+    WeaponDef atgm;
+    atgm.name = "Hellfire-type missile";
+    atgm.range = 95_fx;
+    atgm.reloadTicks = 110;
+    atgm.damage = 380;
+    atgm.damageType = DamageType::AntiTank;
+    atgm.accuracy = 0.9_fx;
+    atgm.accuracyAtRange = 0.75_fx;
+    atgm.splashRadius = 2_fx;
+    atgm.projectileSpeed = 110_fx;
+    atgm.targets = kTargetVehicles | kTargetBuildings;
+    WeaponDef cannon;
+    cannon.name = "30 mm chain gun";
+    cannon.range = 70_fx;
+    cannon.reloadTicks = 8;
+    cannon.damage = 18;
+    cannon.damageType = DamageType::Autocannon;
+    cannon.accuracy = 0.6_fx;
+    cannon.accuracyAtRange = 0.3_fx;
+    cannon.splashRadius = 1.5_fx;
+    cannon.projectileSpeed = 500_fx;
+    cannon.targets = kTargetInfantry | kTargetVehicles;
+    d.weapons[0] = atgm;
+    d.weapons[1] = cannon;
+    d.weaponCount = 2;
+    return d;
+}
+
+UnitDef makeTransportHelicopter() {
+    UnitDef d;
+    d.name = "Transport Helicopter";
+    d.maxSpeed = 24_fx;
+    d.accel = 9_fx;
+    d.radius = 3.5_fx;
+    d.layer = MoveLayer::Air;
+    d.air = AirRole::Helicopter;
+    d.altitude = 16_fx;
+    d.vision = 70_fx;
+    d.maxHp = 800;
+    d.armor = ArmorClass::Aircraft;
+    d.cost = 350;
+    d.buildTicks = 20 * 20;
+    d.producedBy = kHelipad;
+    return d;
+}
+
+UnitDef makeStrikeJet() {
+    UnitDef d;
+    d.name = "Strike Jet";
+    d.maxSpeed = 70_fx;
+    d.accel = 22_fx;
+    d.radius = 4_fx;
+    d.layer = MoveLayer::Air;
+    d.air = AirRole::Jet;
+    d.altitude = 45_fx;
+    d.vision = 80_fx;
+    d.maxHp = 500;
+    d.armor = ArmorClass::Aircraft;
+    d.cost = 800;
+    d.buildTicks = 35 * 20;
+    d.producedBy = kAirfield;
+    d.homeKind = kAirfield;
+    d.sortieShots = 2;  // two bombing runs, then back to the airfield
+    d.rearmTicks = 20 * 20;
+    WeaponDef bombs;
+    bombs.name = "Guided bombs";
+    bombs.range = 50_fx;
+    bombs.reloadTicks = 60;
+    bombs.damage = 700;
+    bombs.damageType = DamageType::HighExplosive;
+    bombs.accuracy = 1_fx;
+    bombs.accuracyAtRange = 1_fx;
+    bombs.splashRadius = 12_fx;
+    bombs.projectileSpeed = 60_fx;
+    bombs.targets = kTargetGround;
+    d.weapons[0] = bombs;
+    d.weaponCount = 1;
+    return d;
+}
+
+UnitDef makeAirSuperiorityJet() {
+    UnitDef d;
+    d.name = "Air Superiority Jet";
+    d.maxSpeed = 80_fx;
+    d.accel = 26_fx;
+    d.radius = 4_fx;
+    d.layer = MoveLayer::Air;
+    d.air = AirRole::Jet;
+    d.altitude = 55_fx;
+    d.vision = 110_fx;
+    d.maxHp = 450;
+    d.armor = ArmorClass::Aircraft;
+    d.cost = 700;
+    d.buildTicks = 30 * 20;
+    d.producedBy = kAirfield;
+    d.homeKind = kAirfield;
+    d.sortieShots = 3;  // three missiles per trip
+    d.rearmTicks = 20 * 20;
+    WeaponDef missile;
+    missile.name = "Air-to-air missile";
+    missile.range = 160_fx;
+    missile.reloadTicks = 40;
+    missile.damage = 420;
+    missile.damageType = DamageType::AntiAir;
+    missile.accuracy = 0.9_fx;
+    missile.accuracyAtRange = 0.7_fx;
+    missile.splashRadius = 3_fx;
+    missile.projectileSpeed = 300_fx;
+    missile.targets = kTargetAir;
+    d.weapons[0] = missile;
+    d.weaponCount = 1;
+    return d;
+}
+
+UnitDef makeMobileAa() {
+    UnitDef d;
+    d.name = "Mobile AA";
+    d.maxSpeed = 11_fx;
+    d.accel = 6_fx;
+    d.radius = 2_fx;
+    d.vision = 120_fx;  // search radar
+    d.maxHp = 600;
+    d.armor = ArmorClass::Light;
+    d.cost = 400;
+    d.buildTicks = 20 * 20;
+    d.producedBy = kFactory;
+    WeaponDef sam;
+    sam.name = "Radar-guided missile";
+    sam.range = 180_fx;
+    sam.reloadTicks = 70;
+    sam.damage = 380;
+    sam.damageType = DamageType::AntiAir;
+    sam.accuracy = 0.85_fx;
+    sam.accuracyAtRange = 0.65_fx;
+    sam.splashRadius = 3_fx;
+    sam.projectileSpeed = 260_fx;
+    sam.fireOnMove = false;
+    sam.targets = kTargetAir;
+    d.weapons[0] = sam;
+    d.weaponCount = 1;
+    return d;
+}
+
+UnitDef makeFlakTrack() {
+    UnitDef d;
+    d.name = "Flak Track";
+    d.maxSpeed = 9_fx;
+    d.accel = 5_fx;
+    d.radius = 2_fx;
+    d.vision = 90_fx;
+    d.maxHp = 750;
+    d.armor = ArmorClass::Light;
+    d.cost = 300;
+    d.buildTicks = 16 * 20;
+    d.producedBy = kFactory;
+    WeaponDef flak;
+    flak.name = "Twin 30 mm flak";
+    flak.range = 90_fx;
+    flak.reloadTicks = 6;
+    flak.damage = 30;
+    flak.damageType = DamageType::AntiAir;
+    flak.accuracy = 0.55_fx;
+    flak.accuracyAtRange = 0.3_fx;
+    flak.splashRadius = 2_fx;
+    flak.projectileSpeed = 600_fx;
+    flak.targets = kTargetAir | kTargetInfantry;  // also chews up infantry in a pinch
+    d.weapons[0] = flak;
+    d.weaponCount = 1;
+    return d;
+}
+
 UnitDef makeBuilding(std::string_view name, std::int32_t hp, std::int32_t cost, std::uint16_t seconds, std::int32_t footprint) {
     UnitDef d;
     d.name = name;
@@ -199,6 +385,10 @@ const std::array<UnitDef, kUnitKindCount> kDefs = {
     makeBuilding("Headquarters", 6000, 0, 0, 5),
     makeBuilding("Barracks", 2500, 300, 30, 4),
     makeBuilding("Vehicle Factory", 3500, 600, 45, 5),
+    makeAttackHelicopter(), makeTransportHelicopter(), makeStrikeJet(), makeAirSuperiorityJet(),
+    makeMobileAa(), makeFlakTrack(),
+    makeBuilding("Helipad", 2000, 500, 35, 4),
+    makeBuilding("Airfield", 4000, 900, 60, 8),
 };
 
 }  // namespace
