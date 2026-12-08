@@ -1,29 +1,29 @@
 #include "rts/sim/scenario.hpp"
 
+#include <algorithm>
+#include <cstdlib>
+
 namespace rts::sim {
 
 namespace {
 
-UnitSpawn makeUnit(TeamId team, FVec2 pos, std::uint16_t kind) {
+UnitSpawn makeUnit(TeamId team, FVec2 pos, std::uint16_t kind, FVec2 facing) {
     UnitSpawn s;
     s.team = team;
     s.pos = pos;
     s.kind = kind;
-    switch (kind) {
-        case kInfantry:
-            s.mobility = {4_fx, 8_fx, 0.6_fx, MoveLayer::Land};
-            s.visionRange = 50_fx;
-            break;
-        case kIfv:
-            s.mobility = {10_fx, 6_fx, 2_fx, MoveLayer::Land};
-            s.visionRange = 70_fx;
-            break;
-        default:
-            s.mobility = {9_fx, 5_fx, 2.2_fx, MoveLayer::Land};
-            s.visionRange = 60_fx;
-            break;
-    }
+    s.facing = facing;
     return s;
+}
+
+// A Varkov Union battle group: mostly infantry, backed by armour and a few guns.
+std::uint16_t rollKind(Rng& rng) {
+    std::uint32_t roll = rng.below(100);
+    if (roll < 45) return kRifleman;
+    if (roll < 60) return kAtSoldier;
+    if (roll < 78) return kIfv;
+    if (roll < 94) return kTank;
+    return kArtillery;
 }
 
 FVec2 randomPassable(const Map& map, Rng& rng, FVec2 center, Fixed halfSize) {
@@ -36,7 +36,62 @@ FVec2 randomPassable(const Map& map, Rng& rng, FVec2 center, Fixed halfSize) {
 
 }  // namespace
 
+FVec2 findBuildingSpot(const World& world, std::uint16_t kind, FVec2 near, std::int32_t maxRadiusCells) {
+    const Map& map = world.map();
+    const std::int32_t n = unitDef(kind).footprint;
+    CellCoord c = map.cellOf(map.clampToMap(near));
+    for (std::int32_t r = 0; r <= maxRadiusCells; ++r) {
+        for (std::int32_t dy = -r; dy <= r; ++dy) {
+            for (std::int32_t dx = -r; dx <= r; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dy)) != r) continue;  // ring only
+                FVec2 centre = world.snapBuilding(kind, map.cellCenter({c.x + dx, c.y + dy}));
+                CellCoord o = map.cellOf(centre - FVec2{map.cellSize() * n / 2, map.cellSize() * n / 2} + FVec2{1_fx, 1_fx});
+                bool ok = true;
+                // One cell of margin all round so units can drive past.
+                for (std::int32_t y = -1; y <= n && ok; ++y)
+                    for (std::int32_t x = -1; x <= n && ok; ++x) ok = map.buildable({o.x + x, o.y + y});
+                if (ok) return centre;
+            }
+        }
+    }
+    return world.snapBuilding(kind, near);
+}
+
+namespace {
+
+void spawnSkirmish(World& world, const ScenarioDesc& desc) {
+    const Map& map = world.map();
+    const FVec2 size{map.worldWidth(), map.worldHeight()};
+    const FVec2 bases[2] = {{size.x * 0.14_fx, size.y * 0.14_fx}, {size.x * 0.86_fx, size.y * 0.86_fx}};
+    Rng rng(desc.seed);
+    world.setVictoryEnabled(true);
+    for (TeamId team = 0; team < 2; ++team) {
+        if (desc.computerTeams & (1u << team)) world.addComputerPlayer(team, desc.difficulty);
+        world.setSupply(team, kStartingSupply);
+        FVec2 hq = findBuildingSpot(world, kHeadquarters, bases[team]);
+        world.spawnBuilding(team, kHeadquarters, hq, true);
+        // Starting squad between the HQ and the middle of the map.
+        FVec2 toward = (size / 2_fx - hq).normalized();
+        FVec2 rally = hq + toward * 30_fx;
+        const std::uint16_t squad[] = {kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kAtSoldier, kAtSoldier, kIfv};
+        for (std::uint16_t kind : squad) world.spawnUnit(makeUnit(team, randomPassable(map, rng, rally, 10_fx), kind, toward));
+    }
+    // Supply points: two near each base, three in the contested middle (on Iron Valley: at the fords).
+    const bool valley = map.desc().preset == MapPreset::IronValley;
+    const Fixed spots[7][2] = {{0.30_fx, 0.16_fx}, {0.16_fx, 0.30_fx}, {0.70_fx, 0.84_fx}, {0.84_fx, 0.70_fx},
+                               {0.50_fx, 0.50_fx},
+                               {valley ? 0.26_fx : 0.32_fx, valley ? 0.74_fx : 0.68_fx},
+                               {valley ? 0.74_fx : 0.68_fx, valley ? 0.26_fx : 0.32_fx}};
+    for (const auto& sp : spots) world.spawnCapturePoint({size.x * sp[0], size.y * sp[1]});
+}
+
+}  // namespace
+
 void spawnScenario(World& world, const ScenarioDesc& desc) {
+    if (desc.mode == ScenarioMode::Skirmish) {
+        spawnSkirmish(world, desc);
+        return;
+    }
     Rng rng(desc.seed);
     const Map& map = world.map();
     const FVec2 corners[2] = {
@@ -45,9 +100,9 @@ void spawnScenario(World& world, const ScenarioDesc& desc) {
     };
     for (TeamId team = 0; team < 2; ++team) {
         for (std::uint32_t i = 0; i < desc.unitsPerTeam; ++i) {
-            std::uint32_t roll = rng.below(100);
-            std::uint16_t kind = roll < 60 ? kInfantry : (roll < 85 ? kIfv : kTank);
-            world.spawnUnit(makeUnit(team, randomPassable(map, rng, corners[team], 90_fx), kind));
+            std::uint16_t kind = rollKind(rng);
+            FVec2 facing = (corners[1 - team] - corners[team]).normalized();
+            world.spawnUnit(makeUnit(team, randomPassable(map, rng, corners[team], 90_fx), kind, facing));
         }
     }
 }
@@ -61,7 +116,8 @@ std::vector<Command> ScriptedOrders::generate(const World& world) {
         Command c;
         c.tick = world.tick() + 2;
         c.player = team;
-        c.type = CommandType::Move;
+        // Mostly attack-moves so the armies actually fight; some plain moves to test both.
+        c.type = rng_.below(4) == 0 ? CommandType::Move : CommandType::AttackMove;
         c.target = randomPassable(map, rng_, {rng_.range(0_fx, map.worldWidth()), rng_.range(0_fx, map.worldHeight())}, 20_fx);
         auto view = reg.view<const Owner>();
         for (auto e : view) {

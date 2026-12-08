@@ -1,10 +1,15 @@
 add_library(rts_sim
+    src/ai.cpp
+    src/combat.cpp
     src/command.cpp
+    src/economy.cpp
     src/flowfield.cpp
     src/fog.cpp
     src/map.cpp
     src/replay.cpp
     src/scenario.cpp
+    src/soldier_ai.cpp
+    src/units.cpp
     src/world.cpp
 )
 add_library(rts::sim ALIAS rts_sim)

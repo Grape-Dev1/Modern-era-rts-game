@@ -15,6 +15,15 @@ namespace rts::sim {
 enum class CommandType : std::uint8_t {
     Move = 1,
     Stop = 2,
+    AttackMove = 3,    // move, but stop to fight anything met on the way
+    Attack = 4,        // chase and destroy `targetUnit`
+    AttackGround = 5,  // fire at `target` (artillery barrages)
+    SetAutonomy = 6,   // `param` = Autonomy for all of the player's units
+    SetStance = 7,     // `param` = Stance for `units`
+    Build = 8,         // place a building of kind `param` centred on `target`
+    Train = 9,         // queue unit kind `param` at the buildings in `units`
+    SetRally = 10,     // new units from the buildings in `units` gather at `target`
+    CancelTrain = 11,  // drop the last queued unit at the buildings in `units`, with a refund
 };
 
 struct Command {
@@ -22,6 +31,8 @@ struct Command {
     std::uint8_t player = 0;     // issuing player (team)
     CommandType type = CommandType::Move;
     FVec2 target;
+    std::uint32_t targetUnit = 0xFFFFFFFFu;  // entity id for Attack
+    std::uint8_t param = 0;                  // SetAutonomy / SetStance value, Build / Train kind
     std::vector<std::uint32_t> units;  // entity ids
 
     bool operator==(const Command&) const = default;

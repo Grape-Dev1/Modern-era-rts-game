@@ -83,7 +83,7 @@ TEST_CASE("move order brings units to their formation slots") {
         UnitSpawn s;
         s.team = 0;
         s.pos = map.cellCenter(start) + FVec2{Fixed::fromInt(i % 3) * 3, Fixed::fromInt(i / 3) * 3};
-        s.mobility = {8_fx, 16_fx, 1_fx, MoveLayer::Land};
+        s.kind = kIfv;
         ids.push_back(World::idOf(world.spawnUnit(s)));
     }
     // A target reachable from the start.
@@ -138,7 +138,6 @@ TEST_CASE("fog reveals around units only for their team") {
     UnitSpawn s;
     s.team = 0;
     s.pos = world.map().cellCenter(nearestPassable(world.map(), MoveLayer::Land, {40, 40}, 64));
-    s.visionRange = 40_fx;
     world.spawnUnit(s);
     world.step();
     CellCoord c = world.map().cellOf(s.pos);

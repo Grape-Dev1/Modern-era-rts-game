@@ -19,17 +19,36 @@ World::World(const WorldConfig& config)
     : config_(config),
       map_(config.map),
       fog_(config.map.width, config.map.height, config.teams),
-      rng_(config.seed) {}
+      rng_(config.seed) {
+    autonomy_.fill(Autonomy::Full);
+    thinkTicks_.fill(10);
+}
+
+void World::setSoldierProfile(TeamId team, Autonomy autonomy, std::uint8_t thinkTicks) {
+    autonomy_[team % kMaxTeams] = autonomy;
+    thinkTicks_[team % kMaxTeams] = std::max<std::uint8_t>(thinkTicks, 1);
+}
 
 entt::entity World::spawnUnit(const UnitSpawn& s) {
+    const UnitDef& def = unitDef(s.kind);
+    if (def.building) return spawnBuilding(s.team, s.kind, s.pos, true);
     auto e = registry_.create();
     FVec2 pos = map_.clampToMap(s.pos);
-    registry_.emplace<Transform>(e, Transform{pos, pos, {1_fx, 0_fx}});
+    FVec2 facing = s.facing.normalized();
+    if (facing.lengthSq() == 0_fx) facing = {0_fx, 1_fx};
+    registry_.emplace<Transform>(e, Transform{pos, pos, facing});
     registry_.emplace<Velocity>(e);
-    registry_.emplace<Mobility>(e, s.mobility);
+    registry_.emplace<Mobility>(e, Mobility{def.maxSpeed, def.accel, def.radius, def.layer});
     registry_.emplace<Owner>(e, Owner{s.team});
-    registry_.emplace<Vision>(e, Vision{s.visionRange});
+    registry_.emplace<Vision>(e, Vision{def.vision});
     registry_.emplace<UnitKind>(e, UnitKind{s.kind});
+    registry_.emplace<Health>(e, Health{def.maxHp, def.maxHp});
+    if (def.weaponCount > 0) registry_.emplace<Combat>(e);
+    if (def.infantry) {
+        Soldier soldier;
+        soldier.thinkIn = static_cast<std::uint16_t>(1 + idOf(e) % 10);  // spread decisions over ticks
+        registry_.emplace<Soldier>(e, soldier);
+    }
     return e;
 }
 
@@ -40,8 +59,21 @@ bool World::schedule(Command command) {
 }
 
 void World::step() {
+    events_.clear();
     executeCommands();
+    buildCombatGrid();
+    targetingSystem();
+    attackOrderSystem();
+    soldierAiSystem();
     movementSystem();
+    weaponSystem();
+    projectileSystem();
+    deathSystem();
+    constructionSystem();
+    productionSystem();
+    captureSystem();
+    economySystem();
+    aiSystem();
     fogSystem();
     lastChecksum_ = computeChecksum();
     ++tick_;
@@ -56,51 +88,112 @@ void World::executeCommands() {
     std::stable_sort(cmds.begin(), cmds.end(), [](const Command& a, const Command& b) { return a.player < b.player; });
     for (const Command& c : cmds) {
         switch (c.type) {
-            case CommandType::Move: executeMove(c); break;
+            case CommandType::Move:
+            case CommandType::AttackMove: executeMove(c); break;
             case CommandType::Stop: executeStop(c); break;
+            case CommandType::Attack: executeAttack(c); break;
+            case CommandType::AttackGround: executeAttackGround(c); break;
+            case CommandType::SetAutonomy: executeSetAutonomy(c); break;
+            case CommandType::SetStance: executeSetStance(c); break;
+            case CommandType::Build: executeBuild(c); break;
+            case CommandType::Train: executeTrain(c); break;
+            case CommandType::SetRally: executeSetRally(c); break;
+            case CommandType::CancelTrain: executeCancelTrain(c); break;
         }
     }
 }
 
-void World::executeStop(const Command& c) {
-    for (std::uint32_t id : c.units) {
+std::vector<entt::entity> World::ownedUnits(const Command& c) const {
+    std::vector<std::uint32_t> ids = c.units;
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    std::vector<entt::entity> out;
+    out.reserve(ids.size());
+    for (std::uint32_t id : ids) {
         entt::entity e = entityOf(id);
         if (!registry_.valid(e)) continue;
         const auto* owner = registry_.try_get<Owner>(e);
-        if (!owner || owner->team != c.player) continue;
+        if (!owner || owner->team != c.player || !registry_.all_of<Transform, Mobility>(e)) continue;
+        out.push_back(e);
+    }
+    return out;
+}
+
+void World::executeStop(const Command& c) {
+    for (entt::entity e : ownedUnits(c)) {
         registry_.remove<MoveOrder>(e);
+        registry_.remove<AttackMove>(e);
+        registry_.remove<AttackOrder>(e);
+        if (auto* combat = registry_.try_get<Combat>(e)) combat->target.fill(kNoEntity);
     }
 }
 
 void World::executeMove(const Command& c) {
+    std::vector<entt::entity> units = ownedUnits(c);
+    for (entt::entity e : units) registry_.remove<AttackOrder>(e);
+    orderMove(units, c.target, c.type == CommandType::AttackMove);
+}
+
+void World::executeAttack(const Command& c) {
+    entt::entity target = entityOf(c.targetUnit);
+    if (!registry_.valid(target) || !registry_.all_of<Health, Owner>(target)) return;
+    if (registry_.get<Owner>(target).team == c.player) return;  // no friendly fire orders
+    for (entt::entity e : ownedUnits(c)) {
+        if (!registry_.all_of<Combat>(e)) continue;
+        registry_.remove<MoveOrder>(e);
+        registry_.remove<AttackMove>(e);
+        registry_.emplace_or_replace<AttackOrder>(e, AttackOrder{c.targetUnit, {}, false, 0});
+    }
+}
+
+void World::executeAttackGround(const Command& c) {
+    FVec2 spot = map_.clampToMap(c.target);
+    for (entt::entity e : ownedUnits(c)) {
+        const auto* kind = registry_.try_get<UnitKind>(e);
+        if (!kind || !registry_.all_of<Combat>(e)) continue;
+        const UnitDef& def = unitDef(kind->id);
+        if (def.weaponCount == 0 || !def.weapons[0].indirect) continue;  // only artillery shells a spot
+        registry_.remove<MoveOrder>(e);
+        registry_.remove<AttackMove>(e);
+        registry_.emplace_or_replace<AttackOrder>(e, AttackOrder{kNoEntity, spot, true, 0});
+    }
+}
+
+void World::executeSetAutonomy(const Command& c) {
+    if (c.param > static_cast<std::uint8_t>(Autonomy::Full) || c.player >= kMaxTeams) return;
+    autonomy_[c.player] = static_cast<Autonomy>(c.param);
+}
+
+void World::executeSetStance(const Command& c) {
+    if (c.param > static_cast<std::uint8_t>(Stance::HoldPosition)) return;
+    for (entt::entity e : ownedUnits(c)) {
+        if (auto* soldier = registry_.try_get<Soldier>(e)) soldier->stance = static_cast<Stance>(c.param);
+    }
+}
+
+void World::orderMove(const std::vector<entt::entity>& units, FVec2 rawTarget, bool attackMove) {
     struct Member {
         entt::entity e;
         FVec2 pos;
         Fixed fwd;
         Fixed right;
     };
-    std::vector<std::uint32_t> ids = c.units;
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-
     std::vector<Member> members;
     Fixed maxRadius = 0_fx;
     FVec2 sum{};
-    for (std::uint32_t id : ids) {
-        entt::entity e = entityOf(id);
-        if (!registry_.valid(e)) continue;
-        const auto* owner = registry_.try_get<Owner>(e);
-        const auto* tr = registry_.try_get<Transform>(e);
-        const auto* mob = registry_.try_get<Mobility>(e);
-        if (!owner || !tr || !mob || owner->team != c.player) continue;
-        members.push_back({e, tr->pos, {}, {}});
-        sum += tr->pos;
-        maxRadius = max(maxRadius, mob->radius);
+    for (entt::entity e : units) {
+        const auto& tr = registry_.get<Transform>(e);
+        const auto& mob = registry_.get<Mobility>(e);
+        members.push_back({e, tr.pos, {}, {}});
+        sum += tr.pos;
+        maxRadius = max(maxRadius, mob.radius);
+        if (attackMove) registry_.emplace_or_replace<AttackMove>(e);
+        else registry_.remove<AttackMove>(e);
     }
     if (members.empty()) return;
 
     const auto n = static_cast<std::int64_t>(members.size());
-    FVec2 target = map_.clampToMap(c.target);
+    FVec2 target = map_.clampToMap(rawTarget);
     FVec2 centroid = sum / Fixed::fromInt(n);
     FVec2 forward = (target - centroid).normalized();
     if (forward.lengthSq() == 0_fx) forward = {0_fx, 1_fx};
@@ -166,7 +259,30 @@ void World::movementSystem() {
         tr.prevPos = tr.pos;
 
         FVec2 desired{};
-        if (auto* mo = registry_.try_get<MoveOrder>(e)) {
+        bool holdForCombat = false;
+        if (const auto* combat = registry_.try_get<Combat>(e)) {
+            holdForCombat = combat->engaged && (combat->mustStop || registry_.all_of<AttackMove>(e));
+        }
+        Fixed speedScale = 1_fx;
+        const auto* soldier = registry_.try_get<Soldier>(e);
+        if (soldier) {
+            switch (soldier->behavior) {
+                case Behavior::Prone:
+                case Behavior::InCover:
+                case Behavior::WaitForBackup: holdForCombat = true; break;
+                case Behavior::Retreat: speedScale = 1.25_fx; holdForCombat = false; break;
+                default: break;
+            }
+        }
+        auto* mo = holdForCombat ? nullptr : registry_.try_get<MoveOrder>(e);
+        if (soldier && soldier->behavior == Behavior::TakeCover) {
+            // Dash straight to the chosen cover; the player's order waits until the soldier leaves it.
+            mo = nullptr;
+            FVec2 to = soldier->spot - tr.pos;
+            Fixed dist = to.length();
+            if (dist > 0.3_fx) desired = to / dist * min(mob.maxSpeed * 1.25_fx, dist * 3);
+        }
+        if (mo) {
             FVec2 toSlot = mo->slot - tr.pos;
             Fixed dist = toSlot.length();
             bool done = dist < kArriveDistance;
@@ -184,12 +300,13 @@ void World::movementSystem() {
                     FVec2 dir{};
                     if (!nearGoal && mo->field) dir = mo->field->direction(map_.cellOf(tr.pos));
                     if (dir.lengthSq() == 0_fx) dir = toSlot / dist;
-                    Fixed speed = min(mob.maxSpeed, dist * 2);  // slow down on arrival
+                    Fixed speed = min(mob.maxSpeed * speedScale, dist * 2);  // slow down on arrival
                     desired = dir * speed;
                 }
             }
             if (done) {
                 registry_.remove<MoveOrder>(e);
+                registry_.remove<AttackMove>(e);
                 desired = {};
             }
         }
@@ -259,7 +376,17 @@ void World::movementSystem() {
             }
         }
         tr.pos = cand;
-        if (vel.v.lengthSq() > 0.25_fx) tr.facing = vel.v.normalized();
+        if (vel.v.lengthSq() > 0.25_fx) {
+            tr.facing = vel.v.normalized();
+        } else if (const auto* combat = registry_.try_get<Combat>(s.e); combat && combat->target[0] != kNoEntity) {
+            // Standing still and fighting: turn toward the main weapon's target.
+            entt::entity t = entityOf(combat->target[0]);
+            if (registry_.valid(t)) {
+                FVec2 to = (registry_.get<Transform>(t).pos - tr.pos).normalized();
+                FVec2 turned = (tr.facing * 3_fx + to).normalized();
+                if (turned.lengthSq() > 0_fx) tr.facing = turned;
+            }
+        }
     }
 }
 
@@ -288,7 +415,62 @@ std::uint64_t World::computeChecksum() const {
         h.add(tr.pos.y.raw());
         h.add(vel.v.x.raw());
         h.add(vel.v.y.raw());
-        h.add(static_cast<std::uint32_t>(registry_.all_of<MoveOrder>(e) ? 1 : 0));
+        h.add(static_cast<std::uint32_t>(registry_.all_of<MoveOrder>(e) ? 1 : 0) |
+              static_cast<std::uint32_t>(registry_.all_of<AttackMove>(e) ? 2 : 0) |
+              static_cast<std::uint32_t>(registry_.all_of<AttackOrder>(e) ? 4 : 0));
+        if (const auto* hp = registry_.try_get<Health>(e)) h.add(hp->hp);
+        if (const auto* combat = registry_.try_get<Combat>(e)) {
+            for (std::size_t i = 0; i < kMaxWeapons; ++i) {
+                h.add(static_cast<std::uint32_t>(combat->cooldown[i]));
+                h.add(combat->target[i]);
+            }
+        }
+    }
+    auto soldiers = registry_.view<const Soldier>();
+    for (auto e : soldiers) {
+        const auto& so = soldiers.get<const Soldier>(e);
+        h.add(idOf(e));
+        h.add(so.suppression.raw());
+        h.add(so.morale.raw());
+        h.add(static_cast<std::uint32_t>(so.behavior) | static_cast<std::uint32_t>(so.stance) << 8 |
+              static_cast<std::uint32_t>(so.behaviorTicks) << 16);
+        h.add(so.spot.x.raw());
+        h.add(so.spot.y.raw());
+    }
+    for (std::uint32_t t = 0; t < kMaxTeams; ++t) {
+        h.add(static_cast<std::uint32_t>(autonomy_[t]) | static_cast<std::uint32_t>(thinkTicks_[t]) << 8 |
+              static_cast<std::uint32_t>(players_[t].defeated ? 1 : 0) << 16);
+        h.add(players_[t].supply);
+    }
+    h.add(static_cast<std::uint32_t>(winner_));
+    for (const AiBrain& b : brains_) {
+        h.add(static_cast<std::uint32_t>(b.team) | static_cast<std::uint32_t>(b.difficulty) << 8);
+        h.add(b.nextThink);
+        h.add(b.waves);
+    }
+    auto buildings = registry_.view<const Building>();
+    for (auto e : buildings) {
+        const auto& b = buildings.get<const Building>(e);
+        h.add(idOf(e));
+        h.add(static_cast<std::uint32_t>(b.progress) | static_cast<std::uint32_t>(b.trainTicks) << 16);
+        if (const auto* hp = registry_.try_get<Health>(e)) h.add(hp->hp);
+        for (std::uint16_t k : b.queue) h.add(static_cast<std::uint32_t>(k));
+        h.add(b.rally.x.raw());
+        h.add(b.rally.y.raw());
+    }
+    auto points = registry_.view<const CapturePoint>();
+    for (auto e : points) {
+        const auto& cp = points.get<const CapturePoint>(e);
+        h.add(static_cast<std::uint32_t>(cp.owner) | static_cast<std::uint32_t>(cp.capturer) << 8);
+        h.add(cp.progress);
+    }
+    auto shots = registry_.view<const Projectile>();
+    for (auto e : shots) {
+        const auto& p = shots.get<const Projectile>(e);
+        h.add(idOf(e));
+        h.add(p.to.x.raw());
+        h.add(p.to.y.raw());
+        h.add(static_cast<std::uint32_t>(p.ticksLeft) | (p.hits ? 0x10000u : 0u));
     }
     return h.value();
 }

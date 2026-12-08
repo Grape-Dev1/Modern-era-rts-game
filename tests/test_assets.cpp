@@ -66,7 +66,7 @@ TEST_CASE("glTF loader rejects bad input") {
 }
 
 TEST_CASE("placeholder unit models load with textures and attachment points") {
-    for (const char* name : {"mbt_heavy", "ifv", "rifleman"}) {
+    for (const char* name : {"mbt_heavy", "ifv", "rifleman", "at_soldier", "spg"}) {
         CAPTURE(name);
         LoadResult r = loadGltf(std::string(RTS_ASSET_DIR) + "/models/varkov/" + name + ".glb");
         REQUIRE_MESSAGE(r.model.has_value(), r.error);

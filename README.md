@@ -3,9 +3,83 @@
 A modern-era 3D real-time strategy game on a custom C++20 / Vulkan engine, for Windows PC first.
 The design doc covers the four nations, unit rosters, economy, unit AI and milestones.
 
-This is **milestone 1: the engine prototype**. It has a deterministic fixed-point simulation, flow-field
-pathfinding, fog of war, replays, and a Vulkan renderer that draws terrain, water and 1,000 instanced
-placeholder units. You can select units and give move orders.
+This is **milestone 2: the Varkov Union slice**, a full playable match against the computer. It is
+built on the M1 engine (deterministic fixed-point simulation, flow-field pathfinding, fog of war,
+replays, Vulkan renderer).
+
+The Varkov Union is the armour and artillery nation. Its army:
+
+| Unit | Role | Main weapon |
+| --- | --- | --- |
+| Rifleman | Holds ground, kills infantry | Assault rifle, 45 m |
+| AT Soldier | Infantry tank-killer | Anti-tank rocket, 55 m (must stop to fire) |
+| IFV | Fast light armour | 30 mm autocannon, 70 m, plus a guided missile against vehicles |
+| Battle Tank | Heavy armour | 125 mm gun, 80 m, plus a coaxial machine gun |
+| Self-Propelled Gun | Long-range artillery | 152 mm howitzer, 60-400 m, splash damage, needs a spotter |
+
+Damage depends on weapon type against armour: rifles cannot scratch a tank, rockets and tank guns
+can, and artillery hurts everything in the blast. Units fire only at what their side can see.
+All stats live in `engine/sim/src/units.cpp`.
+
+### Playing a match
+
+`rts_game` opens a start menu: pick the map (**Iron Valley** or random hills) and the computer
+opponent (Easy, Normal, Hard, Brutal), or watch the computer play itself. `F10` brings the menu back.
+From the command line: `rts_game --difficulty hard`, `--map random`, `--watch` (computer vs
+computer), `--no-ai` (sandbox, nobody plays the other side), `--battle` (the old two-army battle).
+
+**Iron Valley** (the test map): two bases on low plateaus in opposite corners, a winding river
+between them with three fords, wooded flanks and two hills. It is point-symmetric, so both
+starts are equal. Supply points sit near each base and at the three fords.
+
+**The computer opponent** (`engine/sim/src/ai.cpp`) plays by the same rules: it sees only what its
+units see (it does know where your HQ is), pays for everything and gives ordinary orders. It builds
+a Barracks then a Vehicle Factory, keeps production going with a balanced army, defends its base,
+sends infantry squads to capture supply points, gathers attack waves (supply points first, then
+your HQ), and on Normal and up aims its artillery at your biggest visible group.
+
+| Difficulty | Thinks every | First attack | Soldier autonomy | Extra |
+| --- | --- | --- | --- | --- |
+| Easy | 3 s | ~4 min | Limited, slow reactions | one capture squad |
+| Normal | 1.5 s | ~2.5 min | Full | artillery barrages |
+| Hard | 0.75 s | ~1.5 min | Full, faster reactions | second Barracks, goes for the HQ sooner |
+| Brutal | 0.5 s | ~1 min | Full, fastest | +50% income |
+
+It runs inside the deterministic simulation, so replays reproduce it exactly. CI plays a full
+Hard-vs-Hard match on Windows and Linux and checks both replays are byte-identical. Lua scripting
+for the AI (from the design doc) is left for later; the C++ version is the reference.
+
+### Bases and economy
+
+Each side starts with a Headquarters, 800 Supply and a squad of six riflemen, two AT soldiers and
+an IFV.
+
+- **Supply** is the one resource. The HQ earns 3 per second; each **supply point** your infantry
+  capture adds 2 per second. Stand soldiers next to a flag to capture it (more soldiers, faster;
+  enemies present block it; an enemy point first turns neutral).
+- **Buildings** go up near your base: Barracks (300, trains riflemen and AT soldiers) and Vehicle
+  Factory (600, trains IFVs, tanks and self-propelled guns). Buildings block movement and can be
+  attacked; they start at 10 percent health and grow while under construction.
+- **Production:** select a building and click a unit in the bottom panel (up to 5 queued). Right
+  click the ground with a building selected to set its rally point. New units attack-move there.
+- **Victory:** destroy the enemy Headquarters.
+
+### Soldier AI
+
+Soldiers decide for themselves, in the moment (`engine/sim/src/soldier_ai.cpp`). Each one tracks
+suppression (shots landing close) and morale (wounds, near misses, friends dying), looks at the
+enemies it can see, the friends around it and the cover nearby, and a few times per second picks
+the best of: follow orders, dash to cover, fight from cover, go prone, retreat, or wait for backup.
+
+- **Cover:** woods (70), scrub and rocks (45), shell craters (35) and burnt-out wrecks (60). Cover
+  makes a soldier harder to hit and shields it from blasts; lying prone halves that again.
+- **Unit Autonomy** (per player, `Z`): **Full** (default) allows everything; **Limited** allows cover
+  and prone but never drops a move order unless pinned; **Off** means units only follow orders.
+- **Stances** (per unit): Aggressive never retreats or waits; Hold Position never moves on its own.
+- Coloured square next to a soldier's health bar: blue = in cover, yellow = pinned/prone,
+  magenta = retreating, white = waiting for backup.
+- The same code runs for the computer's soldiers; their autonomy and reaction speed come from the
+  difficulty (`World::setSoldierProfile`).
 
 ## Building on Windows
 
@@ -37,8 +111,14 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | Input | Action |
 | --- | --- |
 | Left drag / left click | Select units (Shift adds to the selection) |
-| Right click | Move the selected units (they form up at the target) |
+| Right click | Move the selected units (they form up at the target); on an enemy: attack it |
+| Ctrl + right click | Attack-move: move, but stop to fight anything on the way |
+| Alt + right click | Artillery barrage on that spot (self-propelled guns only) |
 | S | Stop |
+| Z | Cycle Unit Autonomy: Full, Limited, Off (also clickable in the top bar) |
+| G / H / N | Stance for the selected soldiers: Aggressive, Hold Position, Normal |
+| B / V | Place a Barracks / Vehicle Factory (left click to place, Shift to place more, right click to cancel) |
+| Backspace | Cancel the last unit queued at the selected building (refunded) |
 | Esc | Clear the selection |
 | W A X D, arrow keys, screen edges | Pan |
 | Mouse wheel | Zoom (limited: no close-ups) |
@@ -51,16 +131,20 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 ## Command line
 
 ```
-rts_game [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
+rts_game [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
          [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
-         [--assets DIR] [--no-models]
+         [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]
 
 rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
+rts_headless --skirmish [--difficulty D] [--map valley|random] [--ticks N] [--seed S] [--record FILE]
 rts_headless --verify FILE
 ```
 
-- `--units` sets units per side (default 500, so 1,000 in total).
-- `--demo` has both sides receive random orders.
+- `--battle` plays the big two-army battle instead of a skirmish; `--units` sets its units per side
+  (default 500, so 1,000 in total).
+- `--demo` has both sides receive random orders (mostly attack-moves, so they fight).
+- `--warmup` simulates that many ticks before the first frame; with no `--look`, the camera then
+  starts over the latest fighting. Handy with `--frames` and `--screenshot`.
 - Every match is recorded to `last.rtsreplay`. `rts_game --replay last.rtsreplay` plays it back, and
   `rts_headless --verify last.rtsreplay` re-simulates it and checks every tick's checksum.
 
