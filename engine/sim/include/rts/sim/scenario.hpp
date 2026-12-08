@@ -21,6 +21,8 @@ struct ScenarioDesc {
     std::uint32_t unitsPerTeam = 500;  // Battle only
     std::uint64_t seed = 7;
     ScenarioMode mode = ScenarioMode::Battle;
+    std::uint8_t computerTeams = 0;  // Skirmish: bit per team played by the computer
+    AiDifficulty difficulty = AiDifficulty::Normal;
 };
 
 // Sets up the match. Deterministic for a given desc.

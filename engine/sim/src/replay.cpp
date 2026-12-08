@@ -19,10 +19,13 @@ std::vector<std::byte> Replay::serialize() const {
     w.fixed(world.map.cellSize);
     w.u64(world.map.seed);
     w.fixed(world.map.seaLevel);
+    w.u8(static_cast<std::uint8_t>(world.map.preset));
     w.u32(world.teams);
     w.u32(scenario.unitsPerTeam);
     w.u64(scenario.seed);
     w.u8(static_cast<std::uint8_t>(scenario.mode));
+    w.u8(scenario.computerTeams);
+    w.u8(static_cast<std::uint8_t>(scenario.difficulty));
     w.u32(static_cast<std::uint32_t>(commands.size()));
     for (const auto& c : commands) writeCommand(w, c);
     w.u32(static_cast<std::uint32_t>(checksums.size()));
@@ -40,13 +43,17 @@ std::optional<Replay> Replay::deserialize(const std::vector<std::byte>& bytes) {
     rp.world.map.cellSize = r.fixed();
     rp.world.map.seed = r.u64();
     rp.world.map.seaLevel = r.fixed();
+    rp.world.map.preset = static_cast<MapPreset>(r.u8());
     rp.world.teams = r.u32();
     rp.scenario.unitsPerTeam = r.u32();
     rp.scenario.seed = r.u64();
     rp.scenario.mode = static_cast<ScenarioMode>(r.u8());
+    rp.scenario.computerTeams = r.u8();
+    rp.scenario.difficulty = static_cast<AiDifficulty>(r.u8());
     if (!r.ok() || rp.world.map.width <= 0 || rp.world.map.height <= 0 || rp.world.map.width > 4096 ||
         rp.world.map.height > 4096 || rp.world.teams == 0 || rp.world.teams > 8 ||
-        static_cast<std::uint8_t>(rp.scenario.mode) > 1)
+        static_cast<std::uint8_t>(rp.scenario.mode) > 1 || static_cast<std::uint8_t>(rp.world.map.preset) > 1 ||
+        static_cast<std::uint8_t>(rp.scenario.difficulty) > 4)
         return std::nullopt;
     std::uint32_t n = r.u32();
     for (std::uint32_t i = 0; i < n && r.ok(); ++i) {

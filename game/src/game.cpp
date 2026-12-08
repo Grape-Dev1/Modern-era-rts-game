@@ -81,9 +81,31 @@ constexpr glm::vec4 kWreckColor{0.08f, 0.075f, 0.07f, 1.0f};
 }  // namespace
 
 Game::Game(const GameOptions& options) : options_(options), window_("Modern Era RTS", 1600, 900) {
+    render::RendererOptions ro;
+    ro.vsync = options.vsync;
+    ro.validation = options.validation;
+    ro.shaderDir = options.shaderDir;
+    renderer_ = std::make_unique<render::Renderer>(window_, ro);
+    showModels_ = options.useModels;
+    if (options.useModels) loadUnitModels();
+
+    // Interactive skirmish without a difficulty on the command line: show the start menu
+    // (over a live preview of the map) and start the real match from there.
+    menu_ = options.forceMenu || (options.frames == 0 && options.replayPath.empty() && !options.battle && !options.difficulty && !options.noAi && !options.watchAi);
+    startMatch(options.difficulty.value_or(sim::AiDifficulty::Normal), options.map);
+}
+
+void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
+    const GameOptions& options = options_;
     sim::WorldConfig config;
     sim::ScenarioDesc scenario{options.unitsPerTeam, options.seed + 1,
                                options.battle ? sim::ScenarioMode::Battle : sim::ScenarioMode::Skirmish};
+    if (!options.battle) {
+        // Team 1 is the computer; with --watch both sides are.
+        scenario.computerTeams = options.noAi ? 0 : (options.watchAi ? 3 : 2);
+        scenario.difficulty = difficulty;
+    }
+    playback_.reset();
     if (!options.replayPath.empty()) {
         playback_ = sim::Replay::load(options.replayPath);
         if (!playback_) throw std::runtime_error("cannot read replay " + options.replayPath);
@@ -93,32 +115,34 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
     } else {
         config.seed = options.seed;
         config.map.seed = options.seed;
+        config.map.preset = options.battle ? sim::MapPreset::Random : preset;
     }
     world_ = std::make_unique<sim::World>(config);
     sim::spawnScenario(*world_, scenario);
+    recorder_.reset();
+    demo_.reset();
     if (playback_) {
         for (const auto& c : playback_->commands) world_->schedule(c);
     } else {
         recorder_ = std::make_unique<sim::ReplayRecorder>(config, scenario);
         if (options.demoOrders) demo_ = std::make_unique<sim::ScriptedOrders>(options.seed + 2);
     }
-
-    render::RendererOptions ro;
-    ro.vsync = options.vsync;
-    ro.validation = options.validation;
-    ro.shaderDir = options.shaderDir;
-    renderer_ = std::make_unique<render::Renderer>(window_, ro);
+    selection_.clear();
+    selectedSet_.clear();
+    effects_.clear();
+    placing_.reset();
+    lastFight_.reset();
 
     const sim::Map& map = world_->map();
+    terrain_ = {};
     terrain_.width = map.width();
     terrain_.height = map.height();
     terrain_.cellSize = map.cellSize().toFloat();
     terrain_.seaLevel = map.desc().seaLevel.toFloat();
     terrain_.heights.reserve(map.vertexHeights().size());
     for (Fixed h : map.vertexHeights()) terrain_.heights.push_back(h.toFloat());
+    renderer_->waitIdle();
     renderer_->setTerrain(terrain_);
-    showModels_ = options.useModels;
-    if (options.useModels) loadUnitModels();
 
     // Start looking at the player's army.
     camera_.focus = {map.worldWidth().toFloat() * 0.25f, map.worldHeight().toFloat() * 0.25f};
@@ -127,6 +151,10 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
         const auto& tr = world_->registry().get<const sim::Transform>(e);
         camera_.focus = {tr.pos.x.toFloat() + 30.0f, tr.pos.y.toFloat() + 30.0f};  // start over our HQ
         camera_.height = 180.0f;
+    }
+    if (menu_) {
+        camera_.focus = {map.worldWidth().toFloat() * 0.5f, map.worldHeight().toFloat() * 0.5f};
+        camera_.height = 520.0f;
     }
     if (options.lookAt) camera_.focus = *options.lookAt;
 
@@ -137,6 +165,46 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
     if (options.cameraHeight > 0.0f) camera_.height = options.cameraHeight;
     camera_.clamp();
     camera_.focusHeight = terrainHeight(camera_.focus.x, camera_.focus.y);
+}
+
+void Game::buildMenu() {
+    Hud hud(overlay_);
+    buttons_.clear();
+    glm::vec2 vp = renderer_->viewportSize();
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    hud.rect({0, 0}, vp, {0.0f, 0.0f, 0.0f, 0.35f});
+    glm::vec2 size{560, 470};
+    glm::vec2 lo = vp * 0.5f - size * 0.5f;
+    hud.rect(lo, lo + size, {0.05f, 0.06f, 0.05f, 0.92f});
+    hud.frame(lo, lo + size, {0.55f, 0.65f, 0.45f, 1.0f}, 2.0f);
+    const glm::vec4 fg{0.93f, 0.95f, 0.86f, 1.0f}, dim{0.7f, 0.74f, 0.66f, 1.0f};
+    hud.text(lo + glm::vec2(24, 22), "MODERN ERA RTS", 4.0f, fg);
+    hud.text(lo + glm::vec2(26, 62), "SKIRMISH: VARKOV UNION VS VARKOV UNION", 1.5f, dim);
+
+    hud.text(lo + glm::vec2(24, 96), "MAP", 2.0f, fg);
+    const char* maps[2] = {"IRON VALLEY", "RANDOM HILLS"};
+    for (int i = 0; i < 2; ++i) {
+        glm::vec2 blo = lo + glm::vec2(24 + i * 258, 120);
+        bool on = static_cast<int>(menuMap_) == (i == 0 ? 1 : 0);
+        hud.rect(blo, blo + glm::vec2(250, 34), on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : glm::vec4{0.12f, 0.14f, 0.12f, 0.9f});
+        hud.text(blo + glm::vec2(10, 10), maps[i], 2.0f, on ? fg : dim);
+        buttons_.push_back({blo, blo + glm::vec2(250, 34), HudButton::Action::MenuMap, static_cast<std::uint16_t>(i == 0 ? 1 : 0), true});
+    }
+
+    hud.text(lo + glm::vec2(24, 176), "OPPONENT - PICK TO START", 2.0f, fg);
+    const char* names[4] = {"EASY", "NORMAL", "HARD", "BRUTAL"};
+    const char* notes[4] = {"SLOW, CAUTIOUS SOLDIERS", "FULL AUTONOMY", "FASTER, ATTACKS SOONER", "FAST AND +50% INCOME"};
+    for (int i = 0; i < 4; ++i) {
+        glm::vec2 blo = lo + glm::vec2(24 + (i % 2) * 258, 200 + (i / 2) * 62);
+        hud.button(blo, {250, 54}, names[i], notes[i], mouse, true);
+        buttons_.push_back({blo, blo + glm::vec2(250, 54), HudButton::Action::MenuStart, static_cast<std::uint16_t>(i + 1), true});
+    }
+    glm::vec2 wlo = lo + glm::vec2(24, 336);
+    hud.button(wlo, {508, 46}, "WATCH COMPUTER VS COMPUTER", "BOTH SIDES PLAYED BY THE AI (NORMAL)", mouse, true);
+    buttons_.push_back({wlo, wlo + glm::vec2(508, 46), HudButton::Action::MenuWatch, 2, true});
+    hud.text(lo + glm::vec2(24, 404), "DESTROY THE ENEMY HEADQUARTERS TO WIN.", 1.5f, dim);
+    hud.text(lo + glm::vec2(24, 424), "CAPTURE SUPPLY POINTS WITH INFANTRY FOR INCOME.", 1.5f, dim);
+    hud.text(lo + glm::vec2(24, 444), "F10 DURING A MATCH OPENS THIS MENU (STARTS A NEW MATCH)", 1.5f, dim);
 }
 
 void Game::stepSimulation() {
@@ -639,7 +707,7 @@ void Game::buildHud() {
     hud.text({vp.x - Hud::textWidth(buf, 2.0f) - 12, 8}, buf, 2.0f, dim);
 
     // ---- Bottom panel: production for a selected building, otherwise the build menu.
-    if (skirmish && !playback_) {
+    if (skirmish && !playback_ && !options_.watchAi) {
         const float ph = 92;
         glm::vec2 lo{0, vp.y - ph};
         hud.rect(lo, vp, panel);
@@ -851,6 +919,15 @@ void Game::handleSelection() {
 
 void Game::handleInput(float dt) {
     using platform::MouseButton;
+    if (input_.pressed(SDL_SCANCODE_F10) && options_.replayPath.empty() && !options_.battle) menu_ = true;
+    if (menu_) {
+        glm::vec2 mouse{input_.mouseX, input_.mouseY};
+        mouseOverHud_ = true;
+        if (input_.pressed(MouseButton::Left)) handleHudClick();
+        (void)mouse;
+        (void)dt;
+        return;
+    }
     if (input_.pressed(SDL_SCANCODE_ESCAPE)) {
         selection_.clear();
         selectedSet_.clear();
@@ -979,6 +1056,18 @@ void Game::handleHudClick() {
             case HudButton::Action::Train: trainUnit(b.kind); break;
             case HudButton::Action::Cancel: cancelTrain(); break;
             case HudButton::Action::Autonomy: setAutonomy(static_cast<sim::Autonomy>(b.kind)); break;
+            case HudButton::Action::MenuMap:
+                menuMap_ = static_cast<sim::MapPreset>(b.kind);
+                options_.watchAi = false;
+                startMatch(sim::AiDifficulty::Normal, menuMap_);  // preview the chosen map
+                break;
+            case HudButton::Action::MenuStart:
+            case HudButton::Action::MenuWatch:
+                menu_ = false;
+                options_.watchAi = b.action == HudButton::Action::MenuWatch;
+                startMatch(static_cast<sim::AiDifficulty>(b.kind), menuMap_);
+                paused_ = false;
+                break;
         }
         return;
     }
@@ -1037,6 +1126,10 @@ void Game::buildFrame(float alpha) {
         overlay_.push_back({lo, {lo.x + 1, hi.y}, line});
         overlay_.push_back({{hi.x - 1, lo.y}, hi, line});
     }
+    if (menu_) {
+        buildMenu();
+        return;
+    }
     buildHud();
     if (moveMarker_ && moveMarkerTime_ > 0) {
         glm::vec2 s;
@@ -1086,7 +1179,7 @@ int Game::run() {
         for (auto& fx : effects_) fx.age += paused_ ? 0.0f : dt;
         std::erase_if(effects_, [](const Effect& fx) { return fx.age >= fx.life; });
 
-        if (!paused_) accumulator += dt;
+        if (!paused_ && !menu_) accumulator += dt;
         while (accumulator >= kTickSeconds) {
             stepSimulation();
             if (playback_ && !desyncReported) {

@@ -1,6 +1,7 @@
 // Modern Era RTS prototype client.
 //
-//   rts_game [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
+//   rts_game [--difficulty easy|normal|hard|brutal] [--map valley|random] [--watch] [--no-ai]
+//            [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
 //            [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
 //            [--shaders DIR] [--assets DIR] [--no-models]
 //            [--warmup TICKS]   simulate this many ticks before the first frame (for screenshots)
@@ -37,6 +38,16 @@ int main(int argc, char** argv) {
         else if (is("--assets")) opt.assetDir = value();
         else if (is("--no-models")) opt.useModels = false;
         else if (is("--battle")) opt.battle = true;
+        else if (is("--watch")) opt.watchAi = true;
+        else if (is("--menu")) opt.forceMenu = true;
+        else if (is("--no-ai")) opt.noAi = true;
+        else if (is("--map")) opt.map = std::strcmp(value(), "random") == 0 ? rts::sim::MapPreset::Random : rts::sim::MapPreset::IronValley;
+        else if (is("--difficulty")) {
+            std::string d = value();
+            opt.difficulty = d == "easy" ? rts::sim::AiDifficulty::Easy
+                           : d == "hard" ? rts::sim::AiDifficulty::Hard
+                           : d == "brutal" ? rts::sim::AiDifficulty::Brutal : rts::sim::AiDifficulty::Normal;
+        }
         else if (is("--warmup")) opt.warmupTicks = static_cast<std::uint32_t>(std::strtoul(value(), nullptr, 10));
         else if (is("--zoom")) opt.cameraHeight = std::strtof(value(), nullptr);
         else if (is("--look")) {
@@ -46,7 +57,7 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr,
-                         "usage: %s [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
+                         "usage: %s [--difficulty easy|normal|hard|brutal] [--map valley|random] [--watch] [--no-ai] [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
                          "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]\n",
                          argv[0]);
             return 2;

@@ -83,11 +83,19 @@ void World::soldierAiSystem() {
         if (soldier.suppression < 10_fx) soldier.morale = min(100_fx, soldier.morale + kMoraleRecovery);
         if (soldier.behaviorTicks < 0xFFFF) ++soldier.behaviorTicks;
 
-        // Arrived at the cover spot: settle in.
-        if (soldier.behavior == Behavior::TakeCover &&
-            ((registry_.get<Transform>(e).pos - soldier.spot).lengthSq() < 0.5_fx || soldier.behaviorTicks > 120)) {
-            soldier.behavior = Behavior::InCover;
-            soldier.behaviorTicks = 0;
+        // Arrived at the cover spot (anywhere in its cell will do): settle in. Could not get
+        // there in 6 seconds: give up for a while and carry on with orders.
+        if (soldier.behavior == Behavior::TakeCover) {
+            const FVec2 pos = registry_.get<Transform>(e).pos;
+            if (map_.cellOf(pos) == map_.cellOf(soldier.spot) || (pos - soldier.spot).lengthSq() < 2_fx) {
+                soldier.behavior = Behavior::InCover;
+                soldier.behaviorTicks = 0;
+            } else if (soldier.behaviorTicks > 120) {
+                soldier.behavior = Behavior::FollowOrders;
+                soldier.behaviorTicks = 0;
+                soldier.thinkIn = 60;
+                continue;
+            }
         }
 
         if (soldier.thinkIn > 1) {
@@ -189,12 +197,21 @@ void World::decide(entt::entity e, Soldier& soldier) {
         {Behavior::Retreat, 0_fx},
         {Behavior::WaitForBackup, 0_fx},
     };
-    if (mayMove && orderOverride && (threat > 0 || underFire) && bestCover >= hereCover + 20) {
+    const auto* combat = registry_.try_get<Combat>(e);
+    const bool engaged = combat && combat->engaged;
+    // Dash for cover when shot at or shooting; with enemies merely in sight only if not advancing,
+    // so an attack keeps moving until the fight actually starts.
+    if (mayMove && orderOverride && (underFire || engaged || (threat > 0 && !advancing)) && bestCover >= hereCover + 20) {
         options[1].score = 0.25_fx + s * 0.6_fx + Fixed::fromInt(std::min(threat, 6)) / 24;
     }
-    if (orderOverride && hereCover >= 40 && (threat > 0 || underFire)) {
+    // Fight from cover while shooting or being shot at; enemies merely in sight are not enough.
+    if (orderOverride && hereCover >= 40 && (engaged || underFire)) {
         options[2].score = 0.4_fx + s * 0.4_fx;
         if (hasMoveOrder && !underFire) options[2].score = 0_fx;  // the coast is clear enough: carry on
+        // Ordered forward (attack-move): bound from cover to cover instead of digging in for good.
+        if (advancing && soldier.behavior == Behavior::InCover && soldier.behaviorTicks > 160 && soldier.suppression < 50_fx) {
+            options[2].score = 0_fx;
+        }
     }
     if (orderOverride && soldier.suppression > 45_fx) {
         options[3].score = hereCover >= 40 ? s * 0.6_fx : s;
@@ -218,7 +235,9 @@ void World::decide(entt::entity e, Soldier& soldier) {
     }
     Behavior choice = options[best].b;
     // Already sitting in the cover it would run to: stay.
-    if (choice == Behavior::TakeCover && soldier.behavior == Behavior::InCover) choice = Behavior::InCover;
+    if (choice == Behavior::TakeCover && soldier.behavior == Behavior::InCover) {
+        choice = (engaged || underFire) ? Behavior::InCover : Behavior::FollowOrders;
+    }
 
     const Behavior previous = soldier.behavior;
     if (choice == Behavior::TakeCover && previous != Behavior::TakeCover) {

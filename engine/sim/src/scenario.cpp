@@ -66,6 +66,7 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
     Rng rng(desc.seed);
     world.setVictoryEnabled(true);
     for (TeamId team = 0; team < 2; ++team) {
+        if (desc.computerTeams & (1u << team)) world.addComputerPlayer(team, desc.difficulty);
         world.setSupply(team, kStartingSupply);
         FVec2 hq = findBuildingSpot(world, kHeadquarters, bases[team]);
         world.spawnBuilding(team, kHeadquarters, hq, true);
@@ -75,9 +76,12 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
         const std::uint16_t squad[] = {kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kRifleman, kAtSoldier, kAtSoldier, kIfv};
         for (std::uint16_t kind : squad) world.spawnUnit(makeUnit(team, randomPassable(map, rng, rally, 10_fx), kind, toward));
     }
-    // Supply points: two near each base, three in the contested middle.
+    // Supply points: two near each base, three in the contested middle (on Iron Valley: at the fords).
+    const bool valley = map.desc().preset == MapPreset::IronValley;
     const Fixed spots[7][2] = {{0.30_fx, 0.16_fx}, {0.16_fx, 0.30_fx}, {0.70_fx, 0.84_fx}, {0.84_fx, 0.70_fx},
-                               {0.50_fx, 0.50_fx}, {0.32_fx, 0.68_fx}, {0.68_fx, 0.32_fx}};
+                               {0.50_fx, 0.50_fx},
+                               {valley ? 0.26_fx : 0.32_fx, valley ? 0.74_fx : 0.68_fx},
+                               {valley ? 0.74_fx : 0.68_fx, valley ? 0.26_fx : 0.32_fx}};
     for (const auto& sp : spots) world.spawnCapturePoint({size.x * sp[0], size.y * sp[1]});
 }
 

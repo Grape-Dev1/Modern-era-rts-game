@@ -3,8 +3,9 @@
 A modern-era 3D real-time strategy game on a custom C++20 / Vulkan engine, for Windows PC first.
 The design doc covers the four nations, unit rosters, economy, unit AI and milestones.
 
-This is **milestone 2: the Varkov Union slice**, built on the M1 engine (deterministic fixed-point
-simulation, flow-field pathfinding, fog of war, replays, Vulkan renderer).
+This is **milestone 2: the Varkov Union slice**, a full playable match against the computer. It is
+built on the M1 engine (deterministic fixed-point simulation, flow-field pathfinding, fog of war,
+replays, Vulkan renderer).
 
 The Varkov Union is the armour and artillery nation. Its army:
 
@@ -20,10 +21,38 @@ Damage depends on weapon type against armour: rifles cannot scratch a tank, rock
 can, and artillery hurts everything in the blast. Units fire only at what their side can see.
 All stats live in `engine/sim/src/units.cpp`.
 
+### Playing a match
+
+`rts_game` opens a start menu: pick the map (**Iron Valley** or random hills) and the computer
+opponent (Easy, Normal, Hard, Brutal), or watch the computer play itself. `F10` brings the menu back.
+From the command line: `rts_game --difficulty hard`, `--map random`, `--watch` (computer vs
+computer), `--no-ai` (sandbox, nobody plays the other side), `--battle` (the old two-army battle).
+
+**Iron Valley** (the test map): two bases on low plateaus in opposite corners, a winding river
+between them with three fords, wooded flanks and two hills. It is point-symmetric, so both
+starts are equal. Supply points sit near each base and at the three fords.
+
+**The computer opponent** (`engine/sim/src/ai.cpp`) plays by the same rules: it sees only what its
+units see (it does know where your HQ is), pays for everything and gives ordinary orders. It builds
+a Barracks then a Vehicle Factory, keeps production going with a balanced army, defends its base,
+sends infantry squads to capture supply points, gathers attack waves (supply points first, then
+your HQ), and on Normal and up aims its artillery at your biggest visible group.
+
+| Difficulty | Thinks every | First attack | Soldier autonomy | Extra |
+| --- | --- | --- | --- | --- |
+| Easy | 3 s | ~4 min | Limited, slow reactions | one capture squad |
+| Normal | 1.5 s | ~2.5 min | Full | artillery barrages |
+| Hard | 0.75 s | ~1.5 min | Full, faster reactions | second Barracks, goes for the HQ sooner |
+| Brutal | 0.5 s | ~1 min | Full, fastest | +50% income |
+
+It runs inside the deterministic simulation, so replays reproduce it exactly. CI plays a full
+Hard-vs-Hard match on Windows and Linux and checks both replays are byte-identical. Lua scripting
+for the AI (from the design doc) is left for later; the C++ version is the reference.
+
 ### Bases and economy
 
-`rts_game` now starts a **skirmish** (use `--battle` for the old two-army battle). Each side starts
-with a Headquarters, 800 Supply and a squad of six riflemen, two AT soldiers and an IFV.
+Each side starts with a Headquarters, 800 Supply and a squad of six riflemen, two AT soldiers and
+an IFV.
 
 - **Supply** is the one resource. The HQ earns 3 per second; each **supply point** your infantry
   capture adds 2 per second. Stand soldiers next to a flag to capture it (more soldiers, faster;
@@ -107,6 +136,7 @@ rts_game [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FI
          [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]
 
 rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
+rts_headless --skirmish [--difficulty D] [--map valley|random] [--ticks N] [--seed S] [--record FILE]
 rts_headless --verify FILE
 ```
 

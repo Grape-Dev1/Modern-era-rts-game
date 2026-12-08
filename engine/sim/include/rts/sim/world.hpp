@@ -20,6 +20,9 @@
 
 namespace rts::sim {
 
+// Computer opponent strength.
+enum class AiDifficulty : std::uint8_t { None = 0, Easy = 1, Normal = 2, Hard = 3, Brutal = 4 };
+
 // Per-player economy and match state.
 struct PlayerState {
     std::int32_t supply = 0;      // in hundredths, so income per tick stays a whole number
@@ -97,6 +100,11 @@ public:
     static constexpr std::int32_t kPointIncome = 10;  // 2 supply per second per captured point
     static constexpr Fixed kCaptureRadius = 15_fx;
 
+    // Makes `team` a computer player. Its soldiers' autonomy and reaction speed follow the
+    // difficulty too. Call during match setup.
+    void addComputerPlayer(TeamId team, AiDifficulty difficulty);
+    AiDifficulty computerDifficulty(TeamId team) const;
+
     // Effects of the last step() (shots, impacts, deaths). Cleared at the start of every step.
     const std::vector<SimEvent>& events() const { return events_; }
 
@@ -152,6 +160,10 @@ private:
     void productionSystem();
     void captureSystem();
     void economySystem();
+    void aiSystem();
+    struct AiBrain;
+    void think(AiBrain& brain);
+    void issue(Command c);  // a command from inside the simulation (computer players)
     void fogSystem();
 
     // Is `e` a live unit that `team` may shoot at with this weapon from `from` right now?
@@ -187,6 +199,14 @@ private:
     std::array<std::uint8_t, kMaxTeams> thinkTicks_{};
     std::array<PlayerState, kMaxTeams> players_{};
     bool victoryEnabled_ = false;
+    struct AiBrain {
+        TeamId team = 0;
+        AiDifficulty difficulty = AiDifficulty::Normal;
+        std::uint32_t nextThink = 0;
+        std::uint32_t waves = 0;       // attack waves sent so far
+        std::uint32_t lastWaveTick = 0;
+    };
+    std::vector<AiBrain> brains_;
     TeamId winner_ = kNoWinner;
 
     // Scratch buffers reused every tick.

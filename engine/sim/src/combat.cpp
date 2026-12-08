@@ -59,7 +59,9 @@ bool World::canEngage(TeamId team, FVec2 from, const WeaponDef& w, std::uint32_t
     const auto* kind = registry_.try_get<UnitKind>(t);
     if (!owner || !tr || !kind || !registry_.all_of<Health>(t) || owner->team == team) return false;
     ArmorClass armor = unitDef(kind->id).armor;
-    if (explicitOrder ? effectiveness(w, armor) == 0 : !weaponWantsTarget(w, armor)) return false;
+    // Never waste time on something this weapon cannot hurt (rifles against tanks or concrete).
+    if (scaledDamage(w.damage, w.damageType, armor) <= 0) return false;
+    if (!explicitOrder && !weaponWantsTarget(w, armor)) return false;
     Fixed d2 = (tr->pos - from).lengthSq();
     if (d2 > w.range * w.range || d2 < w.minRange * w.minRange) return false;
     return fog_.visible(team, map_.cellOf(tr->pos));
@@ -80,7 +82,7 @@ std::uint32_t World::findTarget(TeamId team, FVec2 from, const WeaponDef& w) con
             for (std::int32_t i = bucketHead_[static_cast<std::size_t>(y * bucketsX_ + x)]; i != -1;
                  i = bucketNext_[static_cast<std::size_t>(i)]) {
                 const Combatant& cand = combatants_[static_cast<std::size_t>(i)];
-                if (cand.team == team || !weaponWantsTarget(w, cand.armor)) continue;
+                if (cand.team == team || !weaponWantsTarget(w, cand.armor) || scaledDamage(w.damage, w.damageType, cand.armor) <= 0) continue;
                 Fixed d2 = (cand.pos - from).lengthSq();
                 if (d2 > maxD2 || d2 < minD2) continue;
                 if (!fog_.visible(team, map_.cellOf(cand.pos))) continue;

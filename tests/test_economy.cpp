@@ -168,6 +168,11 @@ TEST_CASE("losing the headquarters loses the match") {
     run(w, 1);
     CHECK(w.winner() == World::kNoWinner);
     w.registry().get<Health>(hqOf(w, 1)).hp = 1;
+    // Clear away the defenders so the tank only has the HQ to shoot at.
+    std::vector<entt::entity> defenders;
+    for (auto e : w.registry().view<Mobility, Owner>())
+        if (w.registry().get<Owner>(e).team == 1) defenders.push_back(e);
+    for (auto e : defenders) w.registry().destroy(e);
     // Drop a tank next to it to finish it off.
     UnitSpawn s;
     s.team = 0;

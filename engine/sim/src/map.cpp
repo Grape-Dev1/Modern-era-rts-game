@@ -37,6 +37,28 @@ Fixed valueNoise(std::int32_t vx, std::int32_t vy, std::int32_t spacing, std::ui
     return lerp(lerp(a, b, tx), lerp(c, d, tx), ty);
 }
 
+// Smooth bump: 1 at the centre, 0 at `radius` and beyond (all in the same units).
+Fixed bump(Fixed dx, Fixed dy, Fixed radius) {
+    Fixed d2 = dx * dx + dy * dy;
+    Fixed r2 = radius * radius;
+    if (d2 >= r2) return 0_fx;
+    Fixed t = 1_fx - d2 / r2;
+    return t * t;
+}
+
+// sin(x) for any x, Bhaskara I's approximation (within about 0.2 percent), integer-exact everywhere.
+Fixed fixedSin(Fixed x) {
+    const Fixed pi = Fixed::fromRaw(205887);  // 3.14159 in Q16
+    const Fixed twoPi = pi * 2;
+    while (x > pi) x -= twoPi;
+    while (x < -pi) x += twoPi;
+    bool neg = x < 0_fx;
+    if (neg) x = -x;
+    Fixed p = x * (pi - x);
+    Fixed r = (p * 16) / (pi * pi * 5 - p * 4);
+    return neg ? -r : r;
+}
+
 }  // namespace
 
 Map::Map(const MapDesc& desc) : desc_(desc) {
@@ -56,6 +78,12 @@ void Map::generateCover() {
         for (std::int32_t x = 0; x < desc_.width; ++x) {
             auto i = static_cast<std::size_t>(y * desc_.width + x);
             if (landCost_[i] == kBlocked) continue;
+            if (desc_.preset == MapPreset::IronValley) {
+                // Keep the bases and the fords clear; woods elsewhere follow the noise below.
+                Fixed u = Fixed::fromRatio(x, desc_.width), v = Fixed::fromRatio(y, desc_.height);
+                if (bump(u - 0.14_fx, v - 0.14_fx, 0.13_fx) > 0_fx || bump(u - 0.86_fx, v - 0.86_fx, 0.13_fx) > 0_fx) continue;
+                if (abs(u + v - 1_fx) < 0.07_fx) continue;
+            }
             // Woods grow in patches; scrub, rocks and ditches are scattered everywhere.
             Fixed woods = valueNoise(x, y, 12, woodsSeed) * 2 + valueNoise(x, y, 4, woodsSeed + 1);
             if (woods > 2.05_fx) {
@@ -128,6 +156,10 @@ std::uint8_t Map::cost(MoveLayer layer, CellCoord c) const {
 }
 
 void Map::generateHeights() {
+    if (desc_.preset == MapPreset::IronValley) {
+        generateIronValley();
+        return;
+    }
     const std::int32_t vw = desc_.width + 1;
     const std::int32_t vh = desc_.height + 1;
     heights_.assign(static_cast<std::size_t>(vw * vh), Fixed{});
@@ -148,6 +180,47 @@ void Map::generateHeights() {
                 octaveSeed = octaveSeed * 6364136223846793005ULL + 1442695040888963407ULL;
             }
             heights_[static_cast<std::size_t>(vy * vw + vx)] = h + desc_.seaLevel;
+        }
+    }
+}
+
+void Map::generateIronValley() {
+    // Iron Valley: two bases on low plateaus in the south-west and north-east corners. A river
+    // winds between them from north-west to south-east and can be crossed at three fords. Two
+    // wooded hills on the flanks make chokepoints. Point-symmetric, so both sides are equal.
+    const std::int32_t W = desc_.width, H = desc_.height;
+    const std::int32_t vw = W + 1, vh = H + 1;
+    heights_.assign(static_cast<std::size_t>(vw * vh), Fixed{});
+    const Fixed riverHalf = 0.02_fx, bankWidth = 0.06_fx, fordHalf = 0.04_fx;
+    const Fixed fords[3] = {-0.48_fx, 0_fx, 0.48_fx};
+    for (std::int32_t vy = 0; vy < vh; ++vy) {
+        for (std::int32_t vx = 0; vx < vw; ++vx) {
+            Fixed u = Fixed::fromRatio(vx, W), v = Fixed::fromRatio(vy, H);
+            // Gentle rolling ground, averaged with its mirror image so both halves match.
+            Fixed n = valueNoise(vx, vy, 32, desc_.seed) * 6 + valueNoise(vx, vy, 12, desc_.seed + 9) * 2 +
+                      valueNoise(W - vx, H - vy, 32, desc_.seed) * 6 + valueNoise(W - vx, H - vy, 12, desc_.seed + 9) * 2;
+            Fixed h = 5_fx + n / 2;
+            h += bump(u - 0.14_fx, v - 0.14_fx, 0.16_fx) * 6 + bump(u - 0.86_fx, v - 0.86_fx, 0.16_fx) * 6;  // base plateaus
+            h += bump(u - 0.38_fx, v - 0.8_fx, 0.1_fx) * 22 + bump(u - 0.62_fx, v - 0.2_fx, 0.1_fx) * 22;  // flank hills
+            h += bump(u - 0.5_fx, v - 0.9_fx, 0.12_fx) * 10 + bump(u - 0.5_fx, v - 0.1_fx, 0.12_fx) * 10;
+
+            // The river: distance across the valley diagonal, with a meander.
+            Fixed along = u - v;              // -1..1, north-west to south-east
+            Fixed across = u + v - 1_fx;      // 0 on the centre line
+            Fixed meander = fixedSin(along * 9) * 0.05_fx;
+            Fixed d = abs(across - meander);
+            bool atFord = false;
+            for (Fixed f : fords) atFord = atFord || abs(along - f) < fordHalf;
+            if (d < riverHalf + bankWidth) {
+                Fixed bed = atFord ? desc_.seaLevel + 1.6_fx : desc_.seaLevel - 3_fx;
+                if (d < riverHalf) {
+                    h = bed;
+                } else {
+                    Fixed t = (d - riverHalf) / bankWidth;  // 0 at the water, 1 at the top of the bank
+                    h = lerp(bed, max(h, bed), t * t * (3_fx - t * 2));
+                }
+            }
+            heights_[static_cast<std::size_t>(vy * vw + vx)] = h;
         }
     }
 }

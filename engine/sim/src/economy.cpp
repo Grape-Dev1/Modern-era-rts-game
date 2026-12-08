@@ -277,6 +277,9 @@ void World::economySystem() {
         TeamId owner = points.get<const CapturePoint>(e).owner;
         if (owner != CapturePoint::kNeutral) income[owner % kMaxTeams] += kPointIncome;
     }
+    // Brutal computer players get half as much income again.
+    for (const AiBrain& b : brains_)
+        if (b.difficulty == AiDifficulty::Brutal) income[b.team % kMaxTeams] += income[b.team % kMaxTeams] / 2;
     for (std::uint32_t t = 0; t < kMaxTeams; ++t) {
         players_[t].income = players_[t].defeated ? 0 : income[t];
         players_[t].supply = std::min(kMaxSupply, players_[t].supply + players_[t].income);

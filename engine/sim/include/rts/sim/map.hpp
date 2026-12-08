@@ -17,12 +17,19 @@ struct CellCoord {
     constexpr bool operator==(const CellCoord&) const = default;
 };
 
+// Which terrain generator builds the map.
+enum class MapPreset : std::uint8_t {
+    Random = 0,      // rolling noise terrain from the seed
+    IronValley = 1,  // the M2 test map: two bases split by a river with three fords
+};
+
 struct MapDesc {
     std::int32_t width = 256;     // cells
     std::int32_t height = 256;    // cells
     Fixed cellSize = 4_fx;        // metres per cell
     std::uint64_t seed = 1;
     Fixed seaLevel = 0_fx;
+    MapPreset preset = MapPreset::Random;
 };
 
 // What stands on a cell, for cover and for drawing it.
@@ -77,6 +84,7 @@ public:
 
 private:
     void generateHeights();
+    void generateIronValley();
     void computeCosts();
     void generateCover();
 

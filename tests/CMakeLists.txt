@@ -6,6 +6,7 @@ add_executable(rts_tests
     test_soldier_ai.cpp
     test_determinism.cpp
     test_economy.cpp
+    test_ai.cpp
     test_assets.cpp
 )
 target_link_libraries(rts_tests PRIVATE rts::sim rts::assets doctest::doctest)

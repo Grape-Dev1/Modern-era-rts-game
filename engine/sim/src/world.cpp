@@ -73,6 +73,7 @@ void World::step() {
     productionSystem();
     captureSystem();
     economySystem();
+    aiSystem();
     fogSystem();
     lastChecksum_ = computeChecksum();
     ++tick_;
@@ -442,6 +443,11 @@ std::uint64_t World::computeChecksum() const {
         h.add(players_[t].supply);
     }
     h.add(static_cast<std::uint32_t>(winner_));
+    for (const AiBrain& b : brains_) {
+        h.add(static_cast<std::uint32_t>(b.team) | static_cast<std::uint32_t>(b.difficulty) << 8);
+        h.add(b.nextThink);
+        h.add(b.waves);
+    }
     auto buildings = registry_.view<const Building>();
     for (auto e : buildings) {
         const auto& b = buildings.get<const Building>(e);

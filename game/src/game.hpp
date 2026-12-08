@@ -33,6 +33,11 @@ struct GameOptions {
     std::string assetDir;         // folder with models/ (unit .glb files)
     bool useModels = true;        // false = draw the M1 placeholder boxes
     bool battle = false;          // M1/M2 mass battle instead of a skirmish with bases
+    std::optional<sim::AiDifficulty> difficulty;  // skip the start menu with this opponent
+    bool watchAi = false;         // computer plays both sides
+    bool forceMenu = false;       // show the start menu even in scripted runs (screenshots)
+    bool noAi = false;            // nobody plays the other side (sandbox)
+    sim::MapPreset map = sim::MapPreset::IronValley;
     std::uint32_t warmupTicks = 0;  // simulate before the first frame (screenshots, testing)
     std::optional<glm::vec2> lookAt;  // initial camera focus in metres
     float cameraHeight = 0.0f;        // initial camera height in metres (0 = default)
@@ -50,6 +55,8 @@ private:
     static constexpr std::uint8_t kLocalPlayer = 0;
 
     void stepSimulation();
+    void startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset);
+    void buildMenu();
     void handleInput(float dt);
     void handleSelection();
     void issueOrder();
@@ -120,13 +127,15 @@ private:
     // HUD buttons from the last drawn frame, for click handling.
     struct HudButton {
         glm::vec2 lo, hi;
-        enum class Action : std::uint8_t { Build, Train, Cancel, Autonomy } action;
+        enum class Action : std::uint8_t { Build, Train, Cancel, Autonomy, MenuMap, MenuStart, MenuWatch } action;
         std::uint16_t kind = 0;
         bool enabled = true;
     };
     std::vector<HudButton> buttons_;
     std::optional<std::uint16_t> placing_;  // building kind being placed
     bool mouseOverHud_ = false;
+    bool menu_ = false;  // start menu showing; the simulation is paused
+    sim::MapPreset menuMap_ = sim::MapPreset::IronValley;
     float bannerTime_ = 0.0f;
 
     std::vector<Effect> effects_;
