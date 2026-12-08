@@ -59,7 +59,7 @@ std::optional<Replay> Replay::deserialize(const std::vector<std::byte>& bytes) {
     }
     if (!r.ok() || rp.world.map.width <= 0 || rp.world.map.height <= 0 || rp.world.map.width > 4096 ||
         rp.world.map.height > 4096 || rp.world.teams == 0 || rp.world.teams > 8 ||
-        static_cast<std::uint8_t>(rp.scenario.mode) > 2 || static_cast<std::uint8_t>(rp.world.map.preset) > 1 ||
+        static_cast<std::uint8_t>(rp.scenario.mode) > 2 || static_cast<std::uint8_t>(rp.world.map.preset) > 2 ||
         static_cast<std::uint8_t>(rp.scenario.difficulty) > 4 || !nationsOk)
         return std::nullopt;
     std::uint32_t n = r.u32();

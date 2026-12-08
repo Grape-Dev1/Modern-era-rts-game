@@ -80,12 +80,14 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
         const auto& squad = desc.nations[team] == Nation::Vantor ? vantor : varkov;
         for (std::uint16_t kind : squad) world.spawnUnit(makeUnit(team, randomPassable(map, rng, rally, 10_fx), kind, toward));
     }
-    // Supply points: two near each base, three in the contested middle (on Iron Valley: at the fords).
-    const bool valley = map.desc().preset == MapPreset::IronValley;
+    // Supply points: two near each base, three in the contested middle (on Iron Valley and
+    // Harbor Point: at the fords).
+    const MapPreset preset = map.desc().preset;
+    const bool valley = preset == MapPreset::IronValley;
+    const bool harbor = preset == MapPreset::HarborPoint;
+    const Fixed a = valley ? 0.26_fx : harbor ? 0.39_fx : 0.32_fx;
     const Fixed spots[7][2] = {{0.30_fx, 0.16_fx}, {0.16_fx, 0.30_fx}, {0.70_fx, 0.84_fx}, {0.84_fx, 0.70_fx},
-                               {0.50_fx, 0.50_fx},
-                               {valley ? 0.26_fx : 0.32_fx, valley ? 0.74_fx : 0.68_fx},
-                               {valley ? 0.74_fx : 0.68_fx, valley ? 0.26_fx : 0.32_fx}};
+                               {0.50_fx, 0.50_fx}, {a, 1_fx - a}, {1_fx - a, a}};
     for (const auto& sp : spots) world.spawnCapturePoint({size.x * sp[0], size.y * sp[1]});
 }
 

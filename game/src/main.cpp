@@ -1,6 +1,6 @@
 // Modern Era RTS prototype client.
 //
-//   rts_game [--difficulty easy|normal|hard|brutal] [--map valley|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai]
+//   rts_game [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai]
 //            [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
 //            [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
 //            [--shaders DIR] [--assets DIR] [--no-models]
@@ -44,7 +44,12 @@ int main(int argc, char** argv) {
         else if (is("--nation")) opt.nations[0] = std::strcmp(value(), "vantor") == 0 ? rts::sim::Nation::Vantor : rts::sim::Nation::Varkov;
         else if (is("--enemy")) opt.nations[1] = std::strcmp(value(), "vantor") == 0 ? rts::sim::Nation::Vantor : rts::sim::Nation::Varkov;
         else if (is("--no-ai")) opt.noAi = true;
-        else if (is("--map")) opt.map = std::strcmp(value(), "random") == 0 ? rts::sim::MapPreset::Random : rts::sim::MapPreset::IronValley;
+        else if (is("--map")) {
+            const char* m = value();
+            opt.map = std::strcmp(m, "random") == 0   ? rts::sim::MapPreset::Random
+                      : std::strcmp(m, "harbor") == 0 ? rts::sim::MapPreset::HarborPoint
+                                                      : rts::sim::MapPreset::IronValley;
+        }
         else if (is("--difficulty")) {
             std::string d = value();
             opt.difficulty = d == "easy" ? rts::sim::AiDifficulty::Easy
@@ -60,7 +65,7 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr,
-                         "usage: %s [--difficulty easy|normal|hard|brutal] [--map valley|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai] [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
+                         "usage: %s [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai] [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
                          "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]\n",
                          argv[0]);
             return 2;

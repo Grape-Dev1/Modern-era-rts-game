@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "rts/sim/flowfield.hpp"
 #include "rts/sim/scenario.hpp"
 #include "rts/sim/world.hpp"
 
@@ -170,4 +171,72 @@ TEST_CASE("boats and tanks fight across the bank") {
     }
     CHECK(fires > 0);
     CHECK(w.registry().valid(boat) != w.registry().valid(tank));
+}
+
+namespace {
+
+WorldConfig harborConfig(std::uint64_t seed) {
+    WorldConfig c;
+    c.seed = seed;
+    c.map.seed = seed;
+    c.map.preset = MapPreset::HarborPoint;
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("Harbor Point: two seas with islands, bases joined by fords, and it mirrors") {
+    Map m(harborConfig(7).map);
+    // The bases are on land and connected over the fords.
+    CellCoord a = nearestPassable(m, MoveLayer::Land, {36, 36});
+    CellCoord b = nearestPassable(m, MoveLayer::Land, {220, 220});
+    REQUIRE(FlowField(m, MoveLayer::Land, b).reachable(a));
+    // Open sea in the other two corners, with an island in each.
+    CHECK(m.passable(MoveLayer::Naval, CellCoord{10, 245}));
+    CHECK(m.passable(MoveLayer::Naval, CellCoord{245, 10}));
+    CHECK(m.passable(MoveLayer::Land, CellCoord{26, 189}));
+    CHECK(m.passable(MoveLayer::Land, CellCoord{230, 67}));
+    // A harbour runs past each base and opens into its sea.
+    FlowField sea(m, MoveLayer::Naval, CellCoord{245, 10});
+    CHECK(sea.reachable(CellCoord{36, 6}));
+    CHECK_FALSE(sea.reachable(CellCoord{10, 245}));  // the seas only meet through the fords' river, which boats can't cross
+    // Point-symmetric, so neither side has the better ground.
+    int checked = 0, mismatched = 0;
+    for (std::int32_t y = 0; y <= m.height(); y += 7)
+        for (std::int32_t x = 0; x <= m.width(); x += 7) {
+            ++checked;
+            if (abs(m.vertexHeight(x, y) - m.vertexHeight(m.width() - x, m.height() - y)) > 0.05_fx) ++mismatched;
+        }
+    CHECK(mismatched * 50 < checked);
+}
+
+TEST_CASE("Harbor Point: each side can build a dock by its base, and the computer does") {
+    World w(harborConfig(5));
+    ScenarioDesc s;
+    s.mode = ScenarioMode::Skirmish;
+    s.seed = 6;
+    s.computerTeams = 3;
+    s.difficulty = AiDifficulty::Hard;
+    spawnScenario(w, s);
+    // Within ten minutes both computers have a dock and at least one boat on the water.
+    std::uint32_t docks[2] = {}, boats[2] = {};
+    for (int t = 0; t < 20 * 60 * 10 && (docks[0] + docks[1] < 2 || boats[0] == 0 || boats[1] == 0); ++t) {
+        w.step();
+        if (t % 100 != 0) continue;
+        docks[0] = docks[1] = boats[0] = boats[1] = 0;
+        for (auto e : w.registry().view<const UnitKind, const Owner>()) {
+            const TeamId team = w.registry().get<const Owner>(e).team;
+            const std::uint16_t kind = w.registry().get<const UnitKind>(e).id;
+            if (team > 1) continue;
+            if (kind == kDock && w.registry().get<const Building>(e).complete) docks[team] = 1;
+            if (unitDef(kind).layer == MoveLayer::Naval) {
+                ++boats[team];
+                CHECK(w.map().passable(MoveLayer::Naval, w.map().cellOf(w.registry().get<const Transform>(e).pos)));
+            }
+        }
+    }
+    CHECK(docks[0] == 1);
+    CHECK(docks[1] == 1);
+    CHECK(boats[0] > 0);
+    CHECK(boats[1] > 0);
 }

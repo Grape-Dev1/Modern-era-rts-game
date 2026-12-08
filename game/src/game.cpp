@@ -106,6 +106,7 @@ constexpr glm::vec4 kWreckColor{0.08f, 0.075f, 0.07f, 1.0f};
 }  // namespace
 
 Game::Game(const GameOptions& options) : options_(options), window_("Modern Era RTS", 1600, 900) {
+    menuMap_ = options.map;
     render::RendererOptions ro;
     ro.vsync = options.vsync;
     ro.validation = options.validation;
@@ -214,13 +215,14 @@ void Game::buildMenu() {
     hud.text(lo + glm::vec2(26, 62), vs, 1.5f, dim);
 
     hud.text(lo + glm::vec2(24, 96), "MAP", 2.0f, fg);
-    const char* maps[2] = {"IRON VALLEY", "RANDOM HILLS"};
-    for (int i = 0; i < 2; ++i) {
-        glm::vec2 blo = lo + glm::vec2(24 + i * 258, 120);
-        bool on = static_cast<int>(menuMap_) == (i == 0 ? 1 : 0);
-        hud.rect(blo, blo + glm::vec2(250, 34), on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : glm::vec4{0.12f, 0.14f, 0.12f, 0.9f});
+    const char* maps[3] = {"IRON VALLEY", "HARBOR POINT", "RANDOM HILLS"};
+    const sim::MapPreset presets[3] = {sim::MapPreset::IronValley, sim::MapPreset::HarborPoint, sim::MapPreset::Random};
+    for (int i = 0; i < 3; ++i) {
+        glm::vec2 blo = lo + glm::vec2(24 + i * 170, 120);
+        bool on = menuMap_ == presets[i];
+        hud.rect(blo, blo + glm::vec2(164, 34), on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : glm::vec4{0.12f, 0.14f, 0.12f, 0.9f});
         hud.text(blo + glm::vec2(10, 10), maps[i], 2.0f, on ? fg : dim);
-        buttons_.push_back({blo, blo + glm::vec2(250, 34), HudButton::Action::MenuMap, static_cast<std::uint16_t>(i == 0 ? 1 : 0), true});
+        buttons_.push_back({blo, blo + glm::vec2(164, 34), HudButton::Action::MenuMap, static_cast<std::uint16_t>(presets[i]), true});
     }
 
     // Nations: you (left column of the pair) and the computer.

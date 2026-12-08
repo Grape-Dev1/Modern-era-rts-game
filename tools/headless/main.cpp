@@ -1,7 +1,7 @@
 // Headless simulation runner: soak tests, benchmarks and replay verification.
 //
 //   rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
-//   rts_headless --skirmish [--difficulty easy|normal|hard|brutal] [--map valley|random] [--ticks N] ...
+//   rts_headless --skirmish [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--ticks N] ...
 //   rts_headless --verify FILE
 //
 // --skirmish plays a full match between two computer players and stops when one wins.
@@ -54,9 +54,12 @@ int main(int argc, char** argv) {
         else if (arg("--difficulty")) {
             std::string d = argv[++i];
             difficulty = d == "easy" ? AiDifficulty::Easy : d == "hard" ? AiDifficulty::Hard : d == "brutal" ? AiDifficulty::Brutal : AiDifficulty::Normal;
-        } else if (arg("--map")) preset = std::strcmp(argv[++i], "random") == 0 ? MapPreset::Random : MapPreset::IronValley;
+        } else if (arg("--map")) {
+            const char* m = argv[++i];
+            preset = std::strcmp(m, "random") == 0 ? MapPreset::Random : std::strcmp(m, "harbor") == 0 ? MapPreset::HarborPoint : MapPreset::IronValley;
+        }
         else {
-            std::fprintf(stderr, "usage: %s [--skirmish [--difficulty D] [--map valley|random] [--nations A,B] | --airshow] [--ticks N] [--units N] [--seed S] [--record FILE] | --verify FILE\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--skirmish [--difficulty D] [--map valley|harbor|random] [--nations A,B] | --airshow] [--ticks N] [--units N] [--seed S] [--record FILE] | --verify FILE\n", argv[0]);
             return 2;
         }
     }

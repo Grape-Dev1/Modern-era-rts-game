@@ -191,7 +191,7 @@ UnitDef makeAttackHelicopter() {
     d.vision = 90_fx;
     d.maxHp = 650;
     d.armor = ArmorClass::Aircraft;
-    d.cost = 550;
+    d.cost = 510;
     d.buildTicks = 25 * 20;
     d.producedBy = kHelipad;
     WeaponDef atgm;
@@ -511,7 +511,7 @@ UnitDef makeMissileTeam() {
     UnitDef d = makeRifleman();
     d.name = "Missile Team";
     d.maxSpeed = 3.6_fx;
-    d.cost = 160;
+    d.cost = 145;
     d.buildTicks = 12 * 20;
     WeaponDef atgm;
     atgm.name = "Fire-and-forget missile";
@@ -575,8 +575,8 @@ UnitDef makeLightTank() {
     d.name = "Light Tank";
     d.maxSpeed = 12_fx;
     d.accel = 7_fx;
-    d.maxHp = 1050;
-    d.cost = 360;
+    d.maxHp = 1150;
+    d.cost = 340;
     d.buildTicks = 20 * 20;
     d.weapons[0].name = "105 mm gun";
     d.weapons[0].damage = 360;

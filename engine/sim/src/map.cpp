@@ -78,7 +78,7 @@ void Map::generateCover() {
         for (std::int32_t x = 0; x < desc_.width; ++x) {
             auto i = static_cast<std::size_t>(y * desc_.width + x);
             if (landCost_[i] == kBlocked) continue;
-            if (desc_.preset == MapPreset::IronValley) {
+            if (desc_.preset == MapPreset::IronValley || desc_.preset == MapPreset::HarborPoint) {
                 // Keep the bases and the fords clear; woods elsewhere follow the noise below.
                 Fixed u = Fixed::fromRatio(x, desc_.width), v = Fixed::fromRatio(y, desc_.height);
                 if (bump(u - 0.14_fx, v - 0.14_fx, 0.13_fx) > 0_fx || bump(u - 0.86_fx, v - 0.86_fx, 0.13_fx) > 0_fx) continue;
@@ -160,6 +160,10 @@ void Map::generateHeights() {
         generateIronValley();
         return;
     }
+    if (desc_.preset == MapPreset::HarborPoint) {
+        generateHarborPoint();
+        return;
+    }
     const std::int32_t vw = desc_.width + 1;
     const std::int32_t vh = desc_.height + 1;
     heights_.assign(static_cast<std::size_t>(vw * vh), Fixed{});
@@ -218,6 +222,77 @@ void Map::generateIronValley() {
                 } else {
                     Fixed t = (d - riverHalf) / bankWidth;  // 0 at the water, 1 at the top of the bank
                     h = lerp(bed, max(h, bed), t * t * (3_fx - t * 2));
+                }
+            }
+            heights_[static_cast<std::size_t>(vy * vw + vx)] = h;
+        }
+    }
+}
+
+void Map::generateHarborPoint() {
+    // Harbor Point: the two bases sit on the same south-west / north-east corners as Iron Valley,
+    // but the other two corners are open sea, each with an island. A strip of coast runs past each
+    // base, so each side has a harbour of its own that opens into one of the seas. A river crosses
+    // the middle from one sea to the other (a river mouth at each end) with three fords.
+    // Point-symmetric, so both sides are equal.
+    const std::int32_t W = desc_.width, H = desc_.height;
+    const std::int32_t vw = W + 1, vh = H + 1;
+    heights_.assign(static_cast<std::size_t>(vw * vh), Fixed{});
+    const Fixed riverHalf = 0.02_fx, bankWidth = 0.05_fx, fordHalf = 0.035_fx;
+    const Fixed fords[3] = {-0.22_fx, 0_fx, 0.22_fx};
+    const Fixed bayRadius = 0.4_fx, harbourEdge = 0.065_fx, islandRadius = 0.06_fx;
+    // Shoreline, from inland out to sea: a long gentle slope, a flat strip of sand (room for a
+    // dock), then the drop to deep water.
+    const Fixed slopeWidth = 0.05_fx, sandWidth = 0.025_fx, shelf = 0.02_fx;
+    const Fixed seaDepth = 7_fx;
+    for (std::int32_t vy = 0; vy < vh; ++vy) {
+        for (std::int32_t vx = 0; vx < vw; ++vx) {
+            Fixed u = Fixed::fromRatio(vx, W), v = Fixed::fromRatio(vy, H);
+            Fixed n = valueNoise(vx, vy, 32, desc_.seed) * 6 + valueNoise(vx, vy, 12, desc_.seed + 9) * 2 +
+                      valueNoise(W - vx, H - vy, 32, desc_.seed) * 6 + valueNoise(W - vx, H - vy, 12, desc_.seed + 9) * 2;
+            Fixed h = 3_fx + n / 4;
+            h += bump(u - 0.14_fx, v - 0.14_fx, 0.16_fx) * 3 + bump(u - 0.86_fx, v - 0.86_fx, 0.16_fx) * 3;  // base plateaus
+            h += bump(u - 0.55_fx, v - 0.72_fx, 0.08_fx) * 16 + bump(u - 0.45_fx, v - 0.28_fx, 0.08_fx) * 16;  // headlands
+
+            // How far into the sea this point is (positive = water): the two bays, plus the
+            // harbour strips along the south and north edges.
+            Fixed sea = max(bayRadius - FVec2{1_fx - u, v}.length(), bayRadius - FVec2{u, 1_fx - v}.length());
+            sea = max(sea, harbourEdge - v - max(0_fx, 0.06_fx - u) * 2);
+            sea = max(sea, v - (1_fx - harbourEdge) - max(0_fx, u - 0.94_fx) * 2);
+            // A wavy coastline (the wobble is mirrored too).
+            Fixed wobble = (valueNoise(vx, vy, 10, desc_.seed + 21) + valueNoise(W - vx, H - vy, 10, desc_.seed + 21) - 1_fx) * 0.012_fx;
+            sea += wobble;
+            // Islands, one in each bay.
+            sea = min(sea, FVec2{u - 0.9_fx, v - 0.26_fx}.length() - islandRadius);
+            sea = min(sea, FVec2{u - 0.1_fx, v - 0.74_fx}.length() - islandRadius);
+            if (sea > -(slopeWidth + sandWidth)) {
+                const Fixed floor = desc_.seaLevel - seaDepth, sand = desc_.seaLevel + 1_fx;
+                if (sea >= shelf) {
+                    h = floor;
+                } else if (sea >= 0_fx) {
+                    h = lerp(sand, floor, smoothstep(sea / shelf));
+                } else if (sea >= -sandWidth) {
+                    h = sand;
+                } else {
+                    h = lerp(sand, h, smoothstep((-sea - sandWidth) / slopeWidth));
+                }
+            }
+
+            // The river, from the north-west sea to the south-east one, deep enough for boats
+            // between the fords and the sea.
+            Fixed along = u - v;
+            Fixed across = u + v - 1_fx;
+            Fixed meander = fixedSin(along * 11) * 0.035_fx;
+            Fixed d = abs(across - meander);
+            bool atFord = false;
+            for (Fixed f : fords) atFord = atFord || abs(along - f) < fordHalf;
+            if (d < riverHalf + bankWidth) {
+                Fixed bed = atFord ? desc_.seaLevel + 1.6_fx : desc_.seaLevel - 3.5_fx;
+                if (d < riverHalf) {
+                    h = min(h, bed);
+                } else {
+                    Fixed t = (d - riverHalf) / bankWidth;
+                    h = min(h, lerp(bed, max(h, bed), smoothstep(t)));
                 }
             }
             heights_[static_cast<std::size_t>(vy * vw + vx)] = h;

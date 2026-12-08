@@ -23,19 +23,26 @@ All stats live in `engine/sim/src/units.cpp`.
 
 ### Playing a match
 
-`rts_game` opens a start menu: pick the map (**Iron Valley** or random hills) and the computer
+`rts_game` opens a start menu: pick the map (**Iron Valley**, **Harbor Point** or random hills) and the computer
 opponent (Easy, Normal, Hard, Brutal), or watch the computer play itself. `F10` brings the menu back.
-From the command line: `rts_game --difficulty hard`, `--map random`, `--watch` (computer vs
+From the command line: `rts_game --difficulty hard`, `--map harbor`, `--map random`, `--watch` (computer vs
 computer), `--no-ai` (sandbox, nobody plays the other side), `--battle` (the old two-army battle).
 
 **Iron Valley** (the test map): two bases on low plateaus in opposite corners, a winding river
 between them with three fords, wooded flanks and two hills. It is point-symmetric, so both
 starts are equal. Supply points sit near each base and at the three fords.
 
+**Harbor Point** (the coastal map): the same two base corners, but the other two corners are open
+sea, each with an island. A strip of harbour runs past each base, so each side can build a Dock
+right next to home and sail out into its own sea. A river crosses the middle from one sea to the
+other (a river mouth at each end); boats can sail up it as far as the fords, which is close enough
+to shell the ford supply points. Point-symmetric like Iron Valley.
+
 **The computer opponent** (`engine/sim/src/ai.cpp`) plays by the same rules: it sees only what its
 units see (it does know where your HQ is), pays for everything and gives ordinary orders. It builds
 a Barracks then a Vehicle Factory, keeps production going with a balanced army, defends its base,
-sends infantry squads to capture supply points, gathers attack waves (supply points first, then
+sends infantry squads to capture supply points, builds a Dock and a few boats where there is a
+coast by its base (they sail to the water nearest the supply points it doesn't hold), gathers attack waves (supply points first, then
 your HQ), and on Normal and up aims its artillery at your biggest visible group.
 
 | Difficulty | Thinks every | First attack | Soldier autonomy | Extra |
@@ -153,7 +160,7 @@ rts_game [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] 
          [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]
 
 rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
-rts_headless --skirmish [--difficulty D] [--map valley|random] [--ticks N] [--seed S] [--record FILE]
+rts_headless --skirmish [--difficulty D] [--map valley|harbor|random] [--ticks N] [--seed S] [--record FILE]
 rts_headless --verify FILE
 ```
 
