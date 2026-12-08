@@ -35,7 +35,12 @@ enum UnitKindId : std::uint16_t {
     kFlakTrack = 13,
     kHelipad = 14,
     kAirfield = 15,
-    kUnitKindCount = 16,
+    // M3: boats and the dock that builds them.
+    kPatrolBoat = 16,
+    kMissileBoat = 17,
+    kGunboat = 18,
+    kDock = 19,
+    kUnitKindCount = 20,
 };
 inline constexpr std::uint16_t kNoKind = 0xFFFF;
 
@@ -124,6 +129,7 @@ struct UnitDef {
     std::uint16_t producedBy = kNoKind;  // building kind that trains this unit (kNoKind: none)
     bool building = false;
     std::int32_t footprint = 0;       // buildings: square side in map cells
+    bool shore = false;               // buildings: must stand on the shore, next to navigable water
 };
 
 const UnitDef& unitDef(std::uint16_t kind);

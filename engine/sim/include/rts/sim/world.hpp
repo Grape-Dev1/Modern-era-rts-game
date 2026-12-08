@@ -95,7 +95,8 @@ public:
     // Enables victory checks (a skirmish). Plain battles never end.
     void setVictoryEnabled(bool on) { victoryEnabled_ = on; }
 
-    static constexpr Fixed kBuildRange = 70_fx;  // new buildings go within this of an existing one
+    static constexpr Fixed kBuildRange = 70_fx;
+    static constexpr std::int32_t kShoreReach = 6;  // a dock needs navigable water within this many cells (past the bank)  // new buildings go within this of an existing one
     static constexpr std::int32_t kHqIncome = 15;     // hundredths per tick: 3 supply per second
     static constexpr std::int32_t kPointIncome = 10;  // 2 supply per second per captured point
     static constexpr Fixed kCaptureRadius = 15_fx;

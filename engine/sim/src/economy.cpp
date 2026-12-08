@@ -48,6 +48,15 @@ bool World::canPlaceBuilding(TeamId team, std::uint16_t kind, FVec2 rawCentre) c
         for (std::int32_t x = 0; x < n; ++x)
             if (!map_.buildable({o.x + x, o.y + y})) return false;
 
+    // A dock reaches the water: navigable cells within a few cells of its edge.
+    if (def.shore) {
+        bool water = false;
+        for (std::int32_t y = -kShoreReach; y < n + kShoreReach && !water; ++y)
+            for (std::int32_t x = -kShoreReach; x < n + kShoreReach && !water; ++x)
+                water = map_.passable(MoveLayer::Naval, CellCoord{o.x + x, o.y + y});
+        if (!water) return false;
+    }
+
     // No units standing on the spot.
     const Fixed half = map_.cellSize() * n / 2 + 1_fx;
     auto units = registry_.view<const Transform, const Mobility>();
@@ -84,6 +93,11 @@ entt::entity World::spawnBuilding(TeamId team, std::uint16_t kind, FVec2 rawCent
     b.complete = complete;
     b.progress = complete ? def.buildTicks : 0;
     b.rally = map_.clampToMap(centre + facing * (map_.cellSize() * def.footprint / 2 + 14_fx));
+    if (def.shore) {
+        // Boats gather on the water in front of the dock.
+        CellCoord wet = nearestPassable(map_, MoveLayer::Naval, map_.cellOf(centre), def.footprint + kShoreReach + 2);
+        if (map_.passable(MoveLayer::Naval, wet)) b.rally = map_.cellCenter(wet);
+    }
     registry_.emplace<Building>(e, std::move(b));
     setFootprint(centre, def.footprint, true);
     return e;
@@ -197,7 +211,11 @@ void World::productionSystem() {
         FVec2 dir = (b.rally - centre).normalized();
         if (dir.lengthSq() == 0_fx) dir = {0_fx, 1_fx};
         FVec2 door = map_.clampToMap(centre + dir * (map_.cellSize() * n / 2 + 4_fx));
-        door = map_.cellCenter(nearestPassable(map_, MoveLayer::Land, map_.cellOf(door)));
+        if (unit.layer == MoveLayer::Naval) {
+            door = map_.cellCenter(nearestPassable(map_, MoveLayer::Naval, map_.cellOf(centre), n + kShoreReach + 2));
+        } else {
+            door = map_.cellCenter(nearestPassable(map_, MoveLayer::Land, map_.cellOf(door)));
+        }
         if (unit.air == AirRole::Jet) door = centre;  // jets roll out onto their own runway
         spawns.push_back({view.get<const Owner>(e).team, b.queue.front(), door, b.rally, e});
         b.queue.erase(b.queue.begin());

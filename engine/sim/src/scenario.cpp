@@ -85,8 +85,8 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
     for (const auto& sp : spots) world.spawnCapturePoint({size.x * sp[0], size.y * sp[1]});
 }
 
-// A small, fixed air battle for looking at aircraft and testing them end to end: team 0 has an
-// airfield, jets and helicopters; team 1 has a base with armour and anti-air across the map.
+// A small, fixed air (and sea) battle for looking at aircraft and boats end to end: team 0 has an
+// airfield, jets, helicopters and patrol boats; team 1 has armour, anti-air and a gunboat.
 void spawnAirShow(World& world, const ScenarioDesc& desc) {
     const Map& map = world.map();
     const FVec2 size{map.worldWidth(), map.worldHeight()};
@@ -113,6 +113,18 @@ void spawnAirShow(World& world, const ScenarioDesc& desc) {
     for (std::uint16_t kind : defenders) world.spawnUnit(makeUnit(1, randomPassable(map, rng, east, 25_fx), kind, {-1_fx, 0_fx}));
     // Team 1 also has a helicopter on patrol for the fighters to find.
     world.spawnUnit(makeUnit(1, randomPassable(map, rng, east - FVec2{40_fx, 0_fx}, 10_fx), kTransportHelicopter, {-1_fx, 0_fx}));
+
+    // Boats, where the map has deep water near the middle: two patrol boats against a gunboat.
+    const CellCoord mid = map.cellOf(size / 2_fx);
+    const CellCoord wet = nearestPassable(map, MoveLayer::Naval, mid, 60);
+    if (map.passable(MoveLayer::Naval, wet)) {
+        for (int i = 0; i < 2; ++i) {
+            CellCoord c = nearestPassable(map, MoveLayer::Naval, {wet.x - 6 + i * 3, wet.y - 6}, 20);
+            air.push_back(World::idOf(world.spawnUnit(makeUnit(0, map.cellCenter(c), kPatrolBoat, {1_fx, 0_fx}))));
+        }
+        CellCoord g = nearestPassable(map, MoveLayer::Naval, {wet.x + 8, wet.y + 8}, 20);
+        world.spawnUnit(makeUnit(1, map.cellCenter(g), kGunboat, {-1_fx, 0_fx}));
+    }
 
     Command attack;
     attack.tick = 2;

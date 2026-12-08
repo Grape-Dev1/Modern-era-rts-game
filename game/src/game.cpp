@@ -31,6 +31,9 @@ glm::vec3 unitSize(std::uint16_t kind) {
         case sim::kAirSuperiorityJet: return {2.2f, 2.2f, 16.0f};
         case sim::kMobileAa: return {3.4f, 3.2f, 7.0f};
         case sim::kFlakTrack: return {3.2f, 2.6f, 6.5f};
+        case sim::kPatrolBoat: return {4.0f, 2.6f, 14.0f};
+        case sim::kMissileBoat: return {5.0f, 3.2f, 18.0f};
+        case sim::kGunboat: return {5.5f, 3.6f, 17.0f};
         default: return {3.8f, 2.4f, 8.0f};
     }
 }
@@ -612,6 +615,11 @@ std::vector<Part> buildingParts(std::uint16_t kind) {
             return {{{-4, 0, 0}, {9, 0.4f, 31}, 1},           {{-4, 0.4f, 0}, {0.6f, 0.05f, 26}, 0}, {{8, 0, 4}, {14, 0.4f, 22}, 0},
                     {{9, 0.4f, -9}, {12, 7, 9}, 3},             {{9, 7.4f, -9}, {12.6f, 0.6f, 9.6f}, 2}, {{13, 0.4f, 11}, {3, 11, 3}, 0},
                     {{13, 11.4f, 11}, {4.5f, 2.5f, 4.5f}, 4}};
+        case sim::kDock:
+            // Quay, two cranes and a boat shed in team colours.
+            return {{{0, 0, 0}, {19, 1.2f, 19}, 0},          {{-5, 1.2f, -4}, {8, 6, 10}, 3},      {{-5, 7.2f, -4}, {8.6f, 0.6f, 10.6f}, 2},
+                    {{6, 1.2f, 6}, {1.2f, 12, 1.2f}, 1},       {{6, 12.4f, 3}, {1, 1, 8}, 1},         {{6, 1.2f, -6}, {1.2f, 9, 1.2f}, 1},
+                    {{6, 9.4f, -8}, {1, 1, 6}, 1},             {{-1, 1.2f, 7}, {4, 2, 3}, 3}};
         case sim::kBarracks:
             return {{{0, 0, 3.5f}, {14, 4, 5.5f}, 0}, {{0, 0, -3.5f}, {14, 4, 5.5f}, 0}, {{0, 4, 3.5f}, {14.4f, 0.5f, 6}, 1},
                     {{0, 4, -3.5f}, {14.4f, 0.5f, 6}, 1}, {{0, 4.5f, 3.5f}, {4, 0.2f, 3}, 2}, {{-6, 0, 0}, {1.5f, 6, 1.5f}, 3},
@@ -803,9 +811,9 @@ void Game::buildHud() {
             hud.text({bx, lo.y + 10}, "BUILD", 2.0f, fg);
             hud.text({bx, lo.y + 32}, "NEAR YOUR BASE", 1.5f, dim);
             bx = 150;
-            const std::uint16_t menu[4] = {sim::kBarracks, sim::kFactory, sim::kHelipad, sim::kAirfield};
-            const char* keys[4] = {"[B] ", "[V] ", "[K] ", "[J] "};
-            for (int i = 0; i < 4; ++i) {
+            const std::uint16_t menu[5] = {sim::kBarracks, sim::kFactory, sim::kHelipad, sim::kAirfield, sim::kDock};
+            const char* keys[5] = {"[B] ", "[V] ", "[K] ", "[J] ", "[Y] "};
+            for (int i = 0; i < 5; ++i) {
                 const sim::UnitDef& d = sim::unitDef(menu[i]);
                 std::snprintf(buf, sizeof(buf), "%s%d SUPPLY  %ds", keys[i], d.cost, d.buildTicks / 20);
                 bool can = me.supplyWhole() >= d.cost;
@@ -1026,6 +1034,7 @@ void Game::handleInput(float dt) {
     if (input_.pressed(SDL_SCANCODE_V)) startPlacement(sim::kFactory);
     if (input_.pressed(SDL_SCANCODE_K)) startPlacement(sim::kHelipad);
     if (input_.pressed(SDL_SCANCODE_J)) startPlacement(sim::kAirfield);
+    if (input_.pressed(SDL_SCANCODE_Y)) startPlacement(sim::kDock);
     if (input_.pressed(SDL_SCANCODE_BACKSPACE)) cancelTrain();
     if (placing_) {
         if (input_.pressed(MouseButton::Right) || input_.pressed(SDL_SCANCODE_ESCAPE)) {
@@ -1135,7 +1144,8 @@ void Game::buildFrame(float alpha) {
         float yaw = std::atan2(tr.facing.x.toFloat(), tr.facing.y.toFloat());
         std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
         float sel = selectedSet_.count(sim::World::idOf(e)) ? 1.0f : 0.0f;
-        const float ground = terrainHeight(x, z);
+        float ground = terrainHeight(x, z);
+        if (sim::unitDef(kind).layer == sim::MoveLayer::Naval) ground = std::max(ground, terrain_.seaLevel - 0.6f);  // afloat
         const float alt = flightHeight(reg, e, kind);
         glm::vec4 posYaw(x, ground + alt, z, yaw);
         if (alt > 0.0f) {

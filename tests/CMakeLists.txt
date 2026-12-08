@@ -4,6 +4,7 @@ add_executable(rts_tests
     test_flowfield.cpp
     test_combat.cpp
     test_air.cpp
+    test_naval.cpp
     test_soldier_ai.cpp
     test_determinism.cpp
     test_economy.cpp

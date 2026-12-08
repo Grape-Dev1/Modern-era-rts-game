@@ -365,6 +365,118 @@ UnitDef makeFlakTrack() {
     return d;
 }
 
+UnitDef makePatrolBoat() {
+    UnitDef d;
+    d.name = "Patrol Boat";
+    d.maxSpeed = 14_fx;
+    d.accel = 4_fx;
+    d.radius = 3_fx;
+    d.layer = MoveLayer::Naval;
+    d.vision = 100_fx;
+    d.maxHp = 700;
+    d.armor = ArmorClass::Light;
+    d.cost = 350;
+    d.buildTicks = 20 * 20;
+    d.producedBy = kDock;
+    WeaponDef cannon;
+    cannon.name = "25 mm cannon";
+    cannon.range = 75_fx;
+    cannon.reloadTicks = 7;
+    cannon.damage = 18;
+    cannon.damageType = DamageType::Autocannon;
+    cannon.accuracy = 0.65_fx;
+    cannon.accuracyAtRange = 0.3_fx;
+    cannon.splashRadius = 1_fx;
+    cannon.projectileSpeed = 500_fx;
+    cannon.targets = kTargetAll | kTargetAir;
+    WeaponDef missile;
+    missile.name = "Light anti-ship missile";
+    missile.range = 110_fx;
+    missile.reloadTicks = 200;
+    missile.damage = 340;
+    missile.damageType = DamageType::AntiTank;
+    missile.accuracy = 0.85_fx;
+    missile.accuracyAtRange = 0.7_fx;
+    missile.splashRadius = 2_fx;
+    missile.projectileSpeed = 150_fx;
+    missile.targets = kTargetVehicles | kTargetBuildings;
+    d.weapons[0] = cannon;
+    d.weapons[1] = missile;
+    d.weaponCount = 2;
+    return d;
+}
+
+UnitDef makeMissileBoat() {
+    UnitDef d;
+    d.name = "Missile Boat";
+    d.maxSpeed = 11_fx;
+    d.accel = 3_fx;
+    d.radius = 3.5_fx;
+    d.layer = MoveLayer::Naval;
+    d.vision = 90_fx;
+    d.maxHp = 900;
+    d.armor = ArmorClass::Light;
+    d.cost = 650;
+    d.buildTicks = 30 * 20;
+    d.producedBy = kDock;
+    WeaponDef strike;
+    strike.name = "Land-attack missile";
+    strike.range = 260_fx;
+    strike.minRange = 40_fx;
+    strike.reloadTicks = 150;
+    strike.damage = 420;
+    strike.damageType = DamageType::HighExplosive;
+    strike.accuracy = 0.9_fx;
+    strike.accuracyAtRange = 0.8_fx;
+    strike.splashRadius = 6_fx;
+    strike.projectileSpeed = 160_fx;
+    strike.fireOnMove = false;
+    strike.targets = kTargetVehicles | kTargetBuildings;
+    d.weapons[0] = strike;
+    d.weaponCount = 1;
+    return d;
+}
+
+UnitDef makeGunboat() {
+    UnitDef d;
+    d.name = "Gunboat";
+    d.maxSpeed = 9_fx;
+    d.accel = 3_fx;
+    d.radius = 3.5_fx;
+    d.layer = MoveLayer::Naval;
+    d.vision = 90_fx;
+    d.maxHp = 1200;
+    d.armor = ArmorClass::Light;
+    d.cost = 450;
+    d.buildTicks = 25 * 20;
+    d.producedBy = kDock;
+    WeaponDef gun;
+    gun.name = "76 mm gun";
+    gun.range = 120_fx;
+    gun.reloadTicks = 50;
+    gun.damage = 260;
+    gun.damageType = DamageType::AntiTank;
+    gun.accuracy = 0.8_fx;
+    gun.accuracyAtRange = 0.45_fx;
+    gun.splashRadius = 3_fx;
+    gun.projectileSpeed = 600_fx;
+    gun.targets = kTargetGround;
+    WeaponDef mg;
+    mg.name = "Heavy machine gun";
+    mg.range = 60_fx;
+    mg.reloadTicks = 5;
+    mg.damage = 10;
+    mg.damageType = DamageType::SmallArms;
+    mg.accuracy = 0.6_fx;
+    mg.accuracyAtRange = 0.25_fx;
+    mg.projectileSpeed = 450_fx;
+    mg.targets = kTargetInfantry;
+    d.weapons[0] = gun;
+    d.weapons[1] = mg;
+    d.weaponCount = 2;
+    return d;
+}
+
 UnitDef makeBuilding(std::string_view name, std::int32_t hp, std::int32_t cost, std::uint16_t seconds, std::int32_t footprint) {
     UnitDef d;
     d.name = name;
@@ -379,6 +491,12 @@ UnitDef makeBuilding(std::string_view name, std::int32_t hp, std::int32_t cost, 
     return d;
 }
 
+UnitDef makeDock() {
+    UnitDef d = makeBuilding("Dock", 2500, 500, 40, 5);
+    d.shore = true;
+    return d;
+}
+
 const std::array<UnitDef, kUnitKindCount> kDefs = {
     makeRifleman(), makeIfv(), makeTank(), makeAtSoldier(), makeArtillery(),
     // Headquarters: the heart of the base. Lose it and you lose the match.
@@ -389,6 +507,8 @@ const std::array<UnitDef, kUnitKindCount> kDefs = {
     makeMobileAa(), makeFlakTrack(),
     makeBuilding("Helipad", 2000, 500, 35, 4),
     makeBuilding("Airfield", 4000, 900, 60, 8),
+    makePatrolBoat(), makeMissileBoat(), makeGunboat(),
+    makeDock(),
 };
 
 }  // namespace

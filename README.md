@@ -59,13 +59,17 @@ an IFV.
   enemies present block it; an enemy point first turns neutral).
 - **Buildings** go up near your base: Barracks (300, trains riflemen and AT soldiers) and Vehicle
   Factory (600, trains IFVs, tanks, self-propelled guns and anti-air), Helipad (500, trains
-  helicopters) and Airfield (900, trains jets). Buildings block movement and can be
+  helicopters), Airfield (900, trains jets) and Dock (500, trains boats; it has to stand on the
+  shore, next to deep water). Buildings block movement and can be
   attacked; they start at 10 percent health and grow while under construction.
 - **Aircraft** fly over rivers, forests and buildings. Only anti-air weapons (Mobile AA, Flak
   Track, fighters, and IFV cannons against helicopters) can hit them in the air. Jets never hover:
   give them an attack order and they make strike runs, or a move order and they circle there.
   A Strike Jet carries 2 bombing runs and an Air Superiority Jet 3 missiles; then it flies back
   to its airfield and rearms for 20 seconds. Jets parked on the airfield can be hit by anything.
+- **Boats** sail on deep water only (rivers between fords, lakes, the sea) and fight the shore:
+  Patrol Boat (fast, cannon and light missiles), Missile Boat (long-range strikes on vehicles and
+  buildings, needs someone to spot) and Gunboat (sturdy, 76 mm gun).
 - **Production:** select a building and click a unit in the bottom panel (up to 5 queued). Right
   click the ground with a building selected to set its rally point. New units attack-move there.
 - **Victory:** destroy the enemy Headquarters.
@@ -123,7 +127,7 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | S | Stop |
 | Z | Cycle Unit Autonomy: Full, Limited, Off (also clickable in the top bar) |
 | G / H / N | Stance for the selected soldiers: Aggressive, Hold Position, Normal |
-| B / V / K / J | Place a Barracks / Vehicle Factory / Helipad / Airfield (left click to place, Shift to place more, right click to cancel) |
+| B / V / K / J / Y | Place a Barracks / Vehicle Factory / Helipad / Airfield / Dock (left click to place, Shift to place more, right click to cancel) |
 | Backspace | Cancel the last unit queued at the selected building (refunded) |
 | Esc | Clear the selection |
 | W A X D, arrow keys, screen edges | Pan |
