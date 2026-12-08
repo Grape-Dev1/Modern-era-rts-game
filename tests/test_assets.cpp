@@ -1,7 +1,6 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -12,11 +11,9 @@ using namespace rts::assets;
 
 namespace {
 
-// The assets folder: RTS_ASSET_DIR in the environment, then the source tree this was built from,
-// then ./assets (a downloaded build run from its own folder, where the build machine's path
-// does not exist).
+// The assets folder: the source tree this was built from, or ./assets for a downloaded build
+// run from its own folder (where the build machine's path does not exist).
 std::string assetDir() {
-    if (const char* env = std::getenv("RTS_ASSET_DIR"); env && *env) return env;
     if (std::filesystem::exists(RTS_ASSET_DIR)) return RTS_ASSET_DIR;
     return "assets";
 }
