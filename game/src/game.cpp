@@ -20,11 +20,15 @@ constexpr float kTickSeconds = 1.0f / static_cast<float>(sim::World::kTicksPerSe
 glm::vec3 unitSize(std::uint16_t kind) {
     // Slightly larger than life so units read well from the RTS camera height.
     switch (kind) {
-        case sim::kInfantry: return {1.4f, 2.0f, 1.4f};
+        case sim::kRifleman:
+        case sim::kAtSoldier: return {1.4f, 2.0f, 1.4f};
         case sim::kIfv: return {3.4f, 2.6f, 7.0f};
+        case sim::kArtillery: return {3.4f, 3.0f, 8.5f};
         default: return {3.8f, 2.4f, 8.0f};
     }
 }
+
+bool isInfantryKind(std::uint16_t kind) { return sim::unitDef(kind).infantry; }
 
 glm::vec4 unitColor(sim::TeamId team, std::uint16_t kind) {
     // Team 0: olive/blue-grey. Team 1: desert tan/red. Shade by vehicle type.
@@ -32,7 +36,8 @@ glm::vec4 unitColor(sim::TeamId team, std::uint16_t kind) {
         {{0.32f, 0.42f, 0.62f}, {0.26f, 0.36f, 0.55f}, {0.22f, 0.30f, 0.48f}},
         {{0.70f, 0.33f, 0.26f}, {0.62f, 0.28f, 0.22f}, {0.55f, 0.24f, 0.20f}},
     };
-    return glm::vec4(teams[team % 2][std::min<std::uint16_t>(kind, 2)], 1.0f);
+    std::size_t shade = isInfantryKind(kind) ? 0 : (kind == sim::kIfv ? 1 : 2);
+    return glm::vec4(teams[team % 2][shade], 1.0f);
 }
 
 // Team colours for "team_paint" model materials (player slots 1 and 2 from the art style guide).
@@ -43,15 +48,25 @@ glm::vec4 teamColor(sim::TeamId team) {
 
 // Models are authored at real size; infantry is drawn larger so soldiers stay readable from the
 // RTS camera (the style guide allows 10-30 percent exaggeration for readability).
-float modelScale(std::uint16_t kind) { return kind == sim::kInfantry ? 1.3f : 1.0f; }
+float modelScale(std::uint16_t kind) { return isInfantryKind(kind) ? 1.3f : 1.0f; }
 
 const char* modelFile(std::uint16_t kind) {
     switch (kind) {
-        case sim::kInfantry: return "models/varkov/rifleman.glb";
+        case sim::kRifleman: return "models/varkov/rifleman.glb";
+        case sim::kAtSoldier: return "models/varkov/at_soldier.glb";
         case sim::kIfv: return "models/varkov/ifv.glb";
+        case sim::kArtillery: return "models/varkov/spg.glb";
         default: return "models/varkov/mbt_heavy.glb";
     }
 }
+
+// Effect colours: alpha 2 makes the renderer draw the box self-lit.
+constexpr glm::vec4 kTracerColor{1.0f, 0.85f, 0.45f, 2.0f};
+constexpr glm::vec4 kShellColor{1.0f, 0.6f, 0.25f, 2.0f};
+constexpr glm::vec4 kFlashColor{1.0f, 0.9f, 0.6f, 2.0f};
+constexpr glm::vec4 kFireColor{1.0f, 0.5f, 0.15f, 2.0f};
+constexpr glm::vec4 kDustColor{0.45f, 0.4f, 0.33f, 1.0f};
+constexpr glm::vec4 kWreckColor{0.08f, 0.075f, 0.07f, 1.0f};
 
 }  // namespace
 
@@ -96,6 +111,24 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
 
     // Start looking at the player's army.
     camera_.focus = {map.worldWidth().toFloat() * 0.25f, map.worldHeight().toFloat() * 0.25f};
+    if (options.lookAt) camera_.focus = *options.lookAt;
+
+    for (std::uint32_t t = 0; t < options.warmupTicks; ++t) stepSimulation();
+    effects_.clear();
+    // After a warm-up with no explicit camera spot, look at the latest fighting.
+    if (options.warmupTicks > 0 && !options.lookAt && lastFight_) camera_.focus = *lastFight_;
+    if (options.cameraHeight > 0.0f) camera_.height = options.cameraHeight;
+    camera_.clamp();
+    camera_.focusHeight = terrainHeight(camera_.focus.x, camera_.focus.y);
+}
+
+void Game::stepSimulation() {
+    if (demo_) {
+        for (auto& c : demo_->generate(*world_)) submit(std::move(c));
+    }
+    world_->step();
+    collectEvents();
+    if (recorder_) recorder_->recordTick(world_->lastChecksum());
 }
 
 Game::~Game() {
@@ -161,19 +194,215 @@ void Game::submit(sim::Command c) {
     world_->schedule(std::move(c));
 }
 
-void Game::issueMove() {
+std::optional<std::uint32_t> Game::pickEnemy(glm::vec2 pixel) const {
+    const auto& reg = world_->registry();
+    const sim::Map& map = world_->map();
+    glm::vec2 vp = renderer_->viewportSize();
+    auto view = reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind>();
+    std::optional<std::uint32_t> best;
+    float bestDist = 18.0f;
+    for (auto e : view) {
+        const auto& tr = view.get<const sim::Transform>(e);
+        if (view.get<const sim::Owner>(e).team == kLocalPlayer || !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        float lift = isInfantryKind(view.get<const sim::UnitKind>(e).id) ? 1.0f : 1.5f;
+        glm::vec2 sp;
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + lift, z}, vp, sp)) continue;
+        float d = glm::length(sp - pixel);
+        if (d < bestDist) {
+            bestDist = d;
+            best = sim::World::idOf(e);
+        }
+    }
+    return best;
+}
+
+// Right click: attack the enemy under the cursor, otherwise move there.
+// Ctrl + right click: attack-move (fight anything met on the way).
+// Alt + right click: artillery barrage on that spot.
+void Game::issueOrder() {
     if (selection_.empty() || playback_) return;
-    auto hit = pickGround({input_.mouseX, input_.mouseY});
-    if (!hit) return;
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
     sim::Command c;
     c.tick = world_->tick() + kInputDelayTicks;
     c.player = kLocalPlayer;
-    c.type = sim::CommandType::Move;
-    c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};  // client to sim boundary: quantise once here
     c.units = selection_;
-    submit(std::move(c));
-    moveMarker_ = hit;
+    bool alt = input_.down(SDL_SCANCODE_LALT) || input_.down(SDL_SCANCODE_RALT);
+    bool ctrl = input_.down(SDL_SCANCODE_LCTRL) || input_.down(SDL_SCANCODE_RCTRL);
+    if (auto enemy = pickEnemy(mouse); enemy && !alt) {
+        c.type = sim::CommandType::Attack;
+        c.targetUnit = *enemy;
+        markerColor_ = {1.0f, 0.3f, 0.25f};
+    } else {
+        auto hit = pickGround(mouse);
+        if (!hit) return;
+        c.type = alt ? sim::CommandType::AttackGround : (ctrl ? sim::CommandType::AttackMove : sim::CommandType::Move);
+        c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};  // client to sim boundary: quantise once here
+        markerColor_ = c.type == sim::CommandType::Move ? glm::vec3{0.4f, 1.0f, 0.4f} : glm::vec3{1.0f, 0.55f, 0.2f};
+    }
+    if (c.type == sim::CommandType::Attack) {
+        const auto& tr = world_->registry().get<sim::Transform>(sim::World::entityOf(c.targetUnit));
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        moveMarker_ = glm::vec3{x, terrainHeight(x, z), z};
+    } else {
+        moveMarker_ = glm::vec3{c.target.x.toFloat(), terrainHeight(c.target.x.toFloat(), c.target.y.toFloat()), c.target.y.toFloat()};
+    }
     moveMarkerTime_ = 1.0f;
+    submit(std::move(c));
+}
+
+void Game::pruneSelection() {
+    const auto& reg = world_->registry();
+    std::erase_if(selection_, [&](std::uint32_t id) {
+        if (reg.valid(sim::World::entityOf(id))) return false;
+        selectedSet_.erase(id);
+        return true;
+    });
+}
+
+void Game::collectEvents() {
+    const sim::Map& map = world_->map();
+    for (const sim::SimEvent& ev : world_->events()) {
+        float x = ev.pos.x.toFloat(), z = ev.pos.y.toFloat();
+        if (ev.type == sim::SimEvent::Type::Death) lastFight_ = glm::vec2{x, z};
+        if (!world_->fog().visible(kLocalPlayer, map.cellOf(ev.pos))) continue;
+        glm::vec3 p{x, terrainHeight(x, z), z};
+        const sim::WeaponDef& w = sim::unitDef(ev.kind).weapons[ev.weapon];
+        Effect fx;
+        fx.pos = p;
+        switch (ev.type) {
+            case sim::SimEvent::Type::Fire:
+                fx.type = Effect::Type::MuzzleFlash;
+                fx.pos.y += isInfantryKind(ev.kind) ? 1.5f : 2.2f;
+                fx.life = 0.08f;
+                fx.size = w.damageType == sim::DamageType::SmallArms ? 0.4f : (w.indirect ? 2.2f : 1.2f);
+                fx.color = kFlashColor;
+                break;
+            case sim::SimEvent::Type::Impact:
+                if (w.damageType == sim::DamageType::SmallArms) {
+                    if (ev.hit) continue;  // bullet hits are shown by the target's health bar
+                    fx.type = Effect::Type::Dust;
+                    fx.life = 0.4f;
+                    fx.size = 0.5f;
+                    fx.color = kDustColor;
+                } else {
+                    fx.type = w.splashRadius >= 5_fx ? Effect::Type::BigExplosion : Effect::Type::Explosion;
+                    fx.life = fx.type == Effect::Type::BigExplosion ? 0.9f : 0.45f;
+                    fx.size = std::max(1.2f, w.splashRadius.toFloat() * 0.8f);
+                    fx.color = kFireColor;
+                    Effect dust = fx;
+                    dust.type = Effect::Type::Dust;
+                    dust.life = fx.life * 3.0f;
+                    dust.size = fx.size * 1.3f;
+                    dust.color = kDustColor;
+                    effects_.push_back(dust);
+                }
+                break;
+            case sim::SimEvent::Type::Death: {
+                fx.type = Effect::Type::BigExplosion;
+                fx.life = 0.8f;
+                fx.size = isInfantryKind(ev.kind) ? 0.0f : 4.0f;
+                fx.color = kFireColor;
+                if (!isInfantryKind(ev.kind)) {
+                    // Burnt-out hull stays on the battlefield for a while.
+                    Effect wreck;
+                    wreck.type = Effect::Type::Wreck;
+                    wreck.pos = p;
+                    wreck.life = 40.0f;
+                    wreck.size = 1.0f;
+                    wreck.yaw = static_cast<float>(ev.pos.x.raw() % 628) / 100.0f;
+                    wreck.color = glm::vec4(unitSize(ev.kind) * glm::vec3(1.0f, 0.6f, 1.0f), 0.0f);
+                    effects_.push_back(wreck);
+                }
+                if (fx.size == 0.0f) continue;
+                break;
+            }
+        }
+        effects_.push_back(fx);
+    }
+}
+
+void Game::buildEffects(float alpha) {
+    // Projectiles in flight: bright tracers, rockets and shells (lobbed ones fly a high arc).
+    const sim::Map& map = world_->map();
+    auto& reg = world_->registry();
+    auto shots = reg.view<const sim::Projectile>();
+    for (auto e : shots) {
+        const auto& pr = shots.get<const sim::Projectile>(e);
+        glm::vec2 a{pr.prevPos.x.toFloat(), pr.prevPos.y.toFloat()}, b{pr.pos.x.toFloat(), pr.pos.y.toFloat()};
+        glm::vec2 xz = a + (b - a) * alpha;
+        if (!world_->fog().visible(kLocalPlayer, map.cellOf(pr.pos)) && !world_->fog().visible(kLocalPlayer, map.cellOf(pr.from))) continue;
+        const sim::WeaponDef& w = sim::unitDef(pr.shooterKind).weapons[pr.weapon];
+        float total = static_cast<float>(pr.totalTicks);
+        float progress = std::clamp((total - static_cast<float>(pr.ticksLeft) - 1.0f + alpha) / total, 0.0f, 1.0f);
+        float fromH = terrainHeight(pr.from.x.toFloat(), pr.from.y.toFloat()) + (isInfantryKind(pr.shooterKind) ? 1.5f : 2.2f);
+        float toH = terrainHeight(pr.to.x.toFloat(), pr.to.y.toFloat()) + 1.0f;
+        float y = fromH + (toH - fromH) * progress + pr.arcHeight.toFloat() * 4.0f * progress * (1.0f - progress);
+        glm::vec2 dir = glm::vec2{pr.to.x.toFloat(), pr.to.y.toFloat()} - glm::vec2{pr.from.x.toFloat(), pr.from.y.toFloat()};
+        float yaw = std::atan2(dir.x, dir.y);
+        bool small = w.damageType == sim::DamageType::SmallArms || w.damageType == sim::DamageType::Autocannon;
+        glm::vec3 size = small ? glm::vec3{0.12f, 0.12f, 3.0f} : glm::vec3{0.35f, 0.35f, w.indirect ? 1.2f : 2.5f};
+        instances_.push_back({glm::vec4(xz.x, y, xz.y, yaw), glm::vec4(size, 0.0f), small ? kTracerColor : kShellColor});
+    }
+
+    for (const Effect& fx : effects_) {
+        float t = std::clamp(fx.age / fx.life, 0.0f, 1.0f);
+        switch (fx.type) {
+            case Effect::Type::MuzzleFlash:
+                instances_.push_back({glm::vec4(fx.pos, 0.0f), glm::vec4(glm::vec3(fx.size), 0.0f), fx.color});
+                break;
+            case Effect::Type::Explosion:
+            case Effect::Type::BigExplosion: {
+                float s = fx.size * (0.4f + 1.2f * t);
+                glm::vec4 c = fx.color;
+                c.r *= 1.0f - 0.5f * t;
+                c.g *= 1.0f - 0.8f * t;
+                c.b *= 1.0f - 0.9f * t;
+                instances_.push_back({glm::vec4(fx.pos - glm::vec3(0, s * 0.2f, 0), fx.age * 3.0f), glm::vec4(s, s * 0.8f, s, 0.0f), c});
+                break;
+            }
+            case Effect::Type::Dust: {
+                float s = fx.size * (0.6f + 1.6f * t);
+                float h = s * (1.0f - t) + 0.05f;
+                instances_.push_back({glm::vec4(fx.pos, fx.age), glm::vec4(s, h, s, 0.0f), fx.color});
+                break;
+            }
+            case Effect::Type::Wreck: {
+                // Sinks into the ground over its last few seconds.
+                float sink = std::max(0.0f, (fx.age - (fx.life - 5.0f)) / 5.0f);
+                glm::vec3 size{fx.color.x, fx.color.y, fx.color.z};
+                instances_.push_back({glm::vec4(fx.pos - glm::vec3(0, size.y * sink, 0), fx.yaw), glm::vec4(size, 0.0f), kWreckColor});
+                break;
+            }
+        }
+    }
+}
+
+void Game::buildHealthBars() {
+    auto& reg = world_->registry();
+    const sim::Map& map = world_->map();
+    glm::vec2 vp = renderer_->viewportSize();
+    auto view = reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind, const sim::Health>();
+    for (auto e : view) {
+        const auto& hp = view.get<const sim::Health>(e);
+        bool selected = selectedSet_.count(sim::World::idOf(e)) != 0;
+        if (hp.hp >= hp.maxHp && !selected) continue;
+        const auto& tr = view.get<const sim::Transform>(e);
+        sim::TeamId team = view.get<const sim::Owner>(e).team;
+        if (team != kLocalPlayer && !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
+        std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
+        bool inf = isInfantryKind(kind);
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        glm::vec2 sp;
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + (inf ? 2.8f : 4.0f), z}, vp, sp)) continue;
+        float w = inf ? 16.0f : 30.0f;
+        float frac = std::clamp(static_cast<float>(hp.hp) / static_cast<float>(hp.maxHp), 0.0f, 1.0f);
+        glm::vec2 lo{sp.x - w * 0.5f, sp.y - 2.0f}, hi{sp.x + w * 0.5f, sp.y + 2.0f};
+        overlay_.push_back({lo - glm::vec2(1.0f), hi + glm::vec2(1.0f), {0.0f, 0.0f, 0.0f, 0.65f}});
+        glm::vec4 fill = team == kLocalPlayer ? glm::vec4{0.3f + 0.7f * (1.0f - frac), 0.9f * frac + 0.1f, 0.2f, 0.95f}
+                                              : glm::vec4{0.95f, 0.25f, 0.2f, 0.95f};
+        overlay_.push_back({lo, {lo.x + w * frac, hi.y}, fill});
+    }
 }
 
 void Game::issueStop() {
@@ -276,7 +505,7 @@ void Game::handleInput(float dt) {
     camera_.focusHeight += (groundH - camera_.focusHeight) * std::min(1.0f, dt * 6.0f);
 
     handleSelection();
-    if (input_.pressed(MouseButton::Right)) issueMove();
+    if (input_.pressed(MouseButton::Right)) issueOrder();
 }
 
 void Game::buildFrame(float alpha) {
@@ -287,10 +516,12 @@ void Game::buildFrame(float alpha) {
     auto& reg = world_->registry();
     const sim::Map& map = world_->map();
     const sim::FogOfWar& fog = world_->fog();
+    armyCount_[0] = armyCount_[1] = 0;
     auto view = reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind>();
     for (auto e : view) {
         const auto& tr = view.get<const sim::Transform>(e);
         sim::TeamId team = view.get<const sim::Owner>(e).team;
+        ++armyCount_[team % 2];
         if (team != kLocalPlayer && !fog.visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
         float x = tr.prevPos.x.toFloat() + (tr.pos.x.toFloat() - tr.prevPos.x.toFloat()) * alpha;
         float z = tr.prevPos.y.toFloat() + (tr.pos.y.toFloat() - tr.prevPos.y.toFloat()) * alpha;
@@ -310,6 +541,9 @@ void Game::buildFrame(float alpha) {
         if (unitModels_[kind] && !modelInstances_[kind].empty()) modelDraws_.push_back({*unitModels_[kind], modelInstances_[kind]});
     }
 
+    buildEffects(alpha);
+    buildHealthBars();
+
     if (dragging_) {
         glm::vec2 a = dragStart_, b{input_.mouseX, input_.mouseY};
         glm::vec2 lo = glm::min(a, b), hi = glm::max(a, b);
@@ -324,7 +558,7 @@ void Game::buildFrame(float alpha) {
         glm::vec2 s;
         if (camera_.worldToScreen(*moveMarker_, renderer_->viewportSize(), s)) {
             float r = 4.0f + 10.0f * moveMarkerTime_;
-            glm::vec4 c{0.4f, 1.0f, 0.4f, moveMarkerTime_};
+            glm::vec4 c{markerColor_, moveMarkerTime_};
             overlay_.push_back({s - glm::vec2(r, 1), s + glm::vec2(r, 1), c});
             overlay_.push_back({s - glm::vec2(1, r), s + glm::vec2(1, r), c});
         }
@@ -339,8 +573,8 @@ void Game::updateTitle(float dt) {
     framesThisSecond_ = 0;
     titleTimer_ = 0;
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "Modern Era RTS | %.0f fps | tick %u%s | %zu selected | checksum %016llx%s", fps_, world_->tick(),
-                  paused_ ? " (paused)" : "", selection_.size(), static_cast<unsigned long long>(world_->lastChecksum()),
+    std::snprintf(buf, sizeof(buf), "Modern Era RTS | %.0f fps | tick %u%s | army %u vs %u | %zu selected | checksum %016llx%s", fps_,
+                  world_->tick(), paused_ ? " (paused)" : "", armyCount_[0], armyCount_[1], selection_.size(), static_cast<unsigned long long>(world_->lastChecksum()),
                   playback_ ? " | replay" : "");
     window_.setTitle(buf);
 }
@@ -362,15 +596,14 @@ int Game::run() {
         time_ += dt;
         moveMarkerTime_ = std::max(0.0f, moveMarkerTime_ - dt);
 
+        pruneSelection();
         handleInput(dt);
+        for (auto& fx : effects_) fx.age += paused_ ? 0.0f : dt;
+        std::erase_if(effects_, [](const Effect& fx) { return fx.age >= fx.life; });
 
         if (!paused_) accumulator += dt;
         while (accumulator >= kTickSeconds) {
-            if (demo_) {
-                for (auto& c : demo_->generate(*world_)) submit(std::move(c));
-            }
-            world_->step();
-            if (recorder_) recorder_->recordTick(world_->lastChecksum());
+            stepSimulation();
             if (playback_ && !desyncReported) {
                 std::uint32_t t = world_->tick() - 1;
                 if (t < playback_->checksums.size() && playback_->checksums[t] != world_->lastChecksum()) {

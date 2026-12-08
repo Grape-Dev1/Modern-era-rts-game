@@ -4,26 +4,23 @@ namespace rts::sim {
 
 namespace {
 
-UnitSpawn makeUnit(TeamId team, FVec2 pos, std::uint16_t kind) {
+UnitSpawn makeUnit(TeamId team, FVec2 pos, std::uint16_t kind, FVec2 facing) {
     UnitSpawn s;
     s.team = team;
     s.pos = pos;
     s.kind = kind;
-    switch (kind) {
-        case kInfantry:
-            s.mobility = {4_fx, 8_fx, 0.6_fx, MoveLayer::Land};
-            s.visionRange = 50_fx;
-            break;
-        case kIfv:
-            s.mobility = {10_fx, 6_fx, 2_fx, MoveLayer::Land};
-            s.visionRange = 70_fx;
-            break;
-        default:
-            s.mobility = {9_fx, 5_fx, 2.2_fx, MoveLayer::Land};
-            s.visionRange = 60_fx;
-            break;
-    }
+    s.facing = facing;
     return s;
+}
+
+// A Varkov Union battle group: mostly infantry, backed by armour and a few guns.
+std::uint16_t rollKind(Rng& rng) {
+    std::uint32_t roll = rng.below(100);
+    if (roll < 45) return kRifleman;
+    if (roll < 60) return kAtSoldier;
+    if (roll < 78) return kIfv;
+    if (roll < 94) return kTank;
+    return kArtillery;
 }
 
 FVec2 randomPassable(const Map& map, Rng& rng, FVec2 center, Fixed halfSize) {
@@ -45,9 +42,9 @@ void spawnScenario(World& world, const ScenarioDesc& desc) {
     };
     for (TeamId team = 0; team < 2; ++team) {
         for (std::uint32_t i = 0; i < desc.unitsPerTeam; ++i) {
-            std::uint32_t roll = rng.below(100);
-            std::uint16_t kind = roll < 60 ? kInfantry : (roll < 85 ? kIfv : kTank);
-            world.spawnUnit(makeUnit(team, randomPassable(map, rng, corners[team], 90_fx), kind));
+            std::uint16_t kind = rollKind(rng);
+            FVec2 facing = (corners[1 - team] - corners[team]).normalized();
+            world.spawnUnit(makeUnit(team, randomPassable(map, rng, corners[team], 90_fx), kind, facing));
         }
     }
 }
@@ -61,7 +58,8 @@ std::vector<Command> ScriptedOrders::generate(const World& world) {
         Command c;
         c.tick = world.tick() + 2;
         c.player = team;
-        c.type = CommandType::Move;
+        // Mostly attack-moves so the armies actually fight; some plain moves to test both.
+        c.type = rng_.below(4) == 0 ? CommandType::Move : CommandType::AttackMove;
         c.target = randomPassable(map, rng_, {rng_.range(0_fx, map.worldWidth()), rng_.range(0_fx, map.worldHeight())}, 20_fx);
         auto view = reg.view<const Owner>();
         for (auto e : view) {

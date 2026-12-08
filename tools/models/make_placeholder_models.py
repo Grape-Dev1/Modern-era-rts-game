@@ -760,8 +760,11 @@ def make_ifv(path):
     m.save(path, root)
 
 
-def make_rifleman(path):
-    """Varkov rifleman in plate carrier and helmet, rifle at the low ready. 1.80 m tall."""
+def make_rifleman(path, launcher=False):
+    """Varkov rifleman in plate carrier and helmet, rifle at the low ready. 1.80 m tall.
+
+    With launcher=True: the anti-tank soldier, with a reusable rocket launcher on the right shoulder
+    and a rocket bag on the back instead of the bedroll."""
     m = Model()
     t = textures()
     mats = {
@@ -830,6 +833,20 @@ def make_rifleman(path):
     g["metal"].convex(xf(block(-0.02, 0.02, 0.05, 0.1, 0.02, 0.16, 0.006), rot, origin))
     g["glass"].convex(xf(block(-0.015, 0.015, 0.06, 0.09, 0.16, 0.165, 0.0), rot, origin))
     muzzle_pos = b1
+    if launcher:
+        # Launcher tube resting on the right shoulder, pointing forward, with sight and grip.
+        t0, t1 = np.array([0.2, 1.53, -0.55]), np.array([0.2, 1.53, 0.62])
+        g["gear"].cylinder(tuple(t0), tuple(t1), 0.055, segments=12)
+        g["metal"].cylinder(tuple(t1), tuple(t1 + [0, 0, 0.05]), 0.065, segments=12)
+        g["metal"].cylinder(tuple(t0 - [0, 0, 0.05]), tuple(t0), 0.07, segments=12)
+        g["metal"].convex(block(0.12, 0.17, 1.55, 1.63, 0.05, 0.2, 0.01))
+        g["glass"].convex(block(0.125, 0.165, 1.57, 1.61, 0.2, 0.205, 0.0))
+        g["metal"].convex(block(0.18, 0.22, 1.4, 1.5, 0.1, 0.16, 0.01))
+        # Two spare rockets in a bag on the back.
+        for sx in (-0.07, 0.07):
+            g["gear"].cylinder((sx, 1.05, -0.3), (sx, 1.6, -0.3), 0.05, segments=8)
+            g["team"].convex(ellipsoid((sx, 1.62, -0.3), (0.045, 0.06, 0.045), 3, 8))
+        muzzle_pos = tuple(t1 + [0, 0, 0.05])
 
     def shade(pos, nrm):
         base = weathering(0.0, 0.35, 1.8)(pos, nrm)
@@ -837,7 +854,72 @@ def make_rifleman(path):
         return base
 
     muzzle = m.node("muzzle", tuple(muzzle_pos))
-    root = m.node("rifleman", mesh=m.mesh({mats[k]: gg for k, gg in g.items()}, shade), children=[muzzle])
+    root = m.node("at_soldier" if launcher else "rifleman", mesh=m.mesh({mats[k]: gg for k, gg in g.items()}, shade), children=[muzzle])
+    m.save(path, root)
+
+
+def make_spg(path):
+    """Varkov 152 mm self-propelled gun: long tracked hull, big boxy rear turret, very long barrel."""
+    m = Model()
+    mats = vehicle_materials(m)
+    hull = geos(mats)
+    running_gear(hull, 1.5, 0.55, 7.2, 7, 0.34, -3.5, 3.3)
+
+    # Lower hull and a flat upper deck; the engine sits at the front, the fighting compartment at the rear.
+    hull["camo"].convex(np.vstack([block(-1.2, 1.2, 0.42, 1.1, -3.7, 3.0, 0.04),
+                                   [(sx * 1.1, 1.05, 3.85) for sx in (-1, 1)], [(sx * 1.0, 0.6, 3.5) for sx in (-1, 1)]]))
+    hull["camo"].convex(bevel_corners([(sx * x, y, z) for sx in (-1, 1) for (x, y, z) in
+                                       ((1.62, 1.05, -3.8), (1.6, 1.62, -3.8), (1.6, 1.62, 2.2), (1.62, 1.05, 3.9),
+                                        (1.2, 1.3, 3.95))], 0.05))
+    for side in (-1, 1):
+        for k in range(6):
+            z0 = -3.7 + k * 1.2
+            xa, xb = sorted((side * 1.62, side * 1.67))
+            hull["camo"].convex(block(xa, xb, 0.62, 1.05, z0, z0 + 1.15, 0.012))
+        xa, xb = sorted((side * 1.67, side * 1.685))
+        hull["team"].convex(block(xa, xb, 0.76, 0.9, -2.8, 1.5, 0.0))
+        hull["glass"].cylinder((side * 1.2, 1.4, 3.7), (side * 1.2, 1.4, 3.82), 0.07, segments=10)
+    # Engine grilles, spade at the rear, travel lock on the bow for the barrel.
+    for k in range(6):
+        z = 2.4 + k * 0.2
+        hull["metal"].convex(block(-0.9, 0.9, 1.6, 1.65, z, z + 0.12, 0.01))
+    hull["metal"].convex(block(-1.3, 1.3, 0.3, 0.9, -4.0, -3.85, 0.02))
+    hull["metal"].convex(block(-0.12, 0.12, 1.6, 2.4, 3.45, 3.6, 0.02))
+    hull["metal"].convex(block(-0.25, 0.25, 2.3, 2.45, 3.4, 3.65, 0.02))
+
+    # ---------------- turret: tall armoured box with a sloped front and a rear stowage basket.
+    tur = geos(mats)
+    tur["camo"].convex(bevel_corners([(sx * x, y, z) for sx in (-1, 1) for (x, y, z) in
+                                      ((1.55, 0.0, -2.2), (1.45, 1.35, -2.2), (1.55, 0.0, 1.0), (1.4, 1.35, 0.6),
+                                       (1.0, 0.0, 1.6), (0.9, 0.9, 1.5))], 0.06))
+    tur["team"].cylinder((0.75, 1.35, -0.8), (0.75, 1.4, -0.8), 0.32, segments=16)
+    tur["team"].cylinder((-0.75, 1.35, -1.3), (-0.75, 1.4, -1.3), 0.28, segments=16)
+    tur["metal"].cylinder((0.75, 1.4, -0.8), (0.75, 1.6, -0.8), 0.3, 0.27, segments=16)
+    tur["metal"].cylinder((0.75, 1.62, -0.55), (0.75, 1.62, 0.55), 0.025, segments=6)   # roof machine gun
+    for side in (-1, 1):
+        smoke_launchers(tur, side * 1.4, 1.0, 0.4, side, count=4)
+        xa, xb = sorted((side * 1.5, side * 1.7))
+        tur["camo"].convex(block(xa, xb, 0.25, 0.9, -1.8, -0.4, 0.03))
+    for x in (-1.3, 1.3):
+        tur["metal"].convex(block(x - 0.03, x + 0.03, 0.4, 0.95, -2.75, -2.2, 0.0))
+    tur["metal"].convex(block(-1.33, 1.33, 0.92, 0.97, -2.78, -2.72, 0.0))
+    tur["gear"].convex(bevel_corners([(sx * 1.2, y, z) for sx in (-1, 1) for y in (0.45, 0.85) for z in (-2.7, -2.25)], 0.1))
+    antenna(tur, -1.2, 1.35, -2.0, 2.6)
+
+    # ---------------- gun: long 152 mm barrel with a big double-baffle muzzle brake.
+    gun = geos(mats)
+    gun["camo"].convex(block(-0.55, 0.55, -0.4, 0.4, -0.3, 0.5, 0.06))
+    gun["camo"].cylinder((0, 0, 0.5), (0, 0, 2.5), 0.22, 0.2, segments=18)
+    gun["metal"].cylinder((0, 0, 2.5), (0, 0, 3.3), 0.24, 0.24, segments=18)
+    gun["camo"].cylinder((0, 0, 3.3), (0, 0, 6.4), 0.17, 0.16, segments=18)
+    gun["metal"].convex(block(-0.3, 0.3, -0.2, 0.2, 6.4, 6.9, 0.04))
+    for z in (6.5, 6.75):
+        gun["metal"].convex(block(-0.32, 0.32, -0.22, 0.22, z, z + 0.06, 0.01))
+
+    muzzle = m.node("muzzle", (0, 0, 6.9))
+    barrel = m.node("barrel", (0, 0.8, 1.2), m.mesh({mats[k]: g for k, g in gun.items()}, weathering(2.55, 1.3, 3.2)), [muzzle])
+    turret = m.node("turret", (0, 1.62, -1.6), m.mesh({mats[k]: g for k, g in tur.items()}, weathering(1.62, 1.3, 3.2)), [barrel])
+    root = m.node("spg", mesh=m.mesh({mats[k]: g for k, g in hull.items()}, weathering(0.0, 1.3, 3.2)), children=[turret])
     m.save(path, root)
 
 
@@ -845,7 +927,9 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "..", "..", "assets", "models", "varkov")
     os.makedirs(out, exist_ok=True)
-    for name, fn in (("mbt_heavy", make_tank), ("ifv", make_ifv), ("rifleman", make_rifleman)):
+    models = (("mbt_heavy", make_tank), ("ifv", make_ifv), ("rifleman", make_rifleman),
+              ("at_soldier", lambda p: make_rifleman(p, launcher=True)), ("spg", make_spg))
+    for name, fn in models:
         path = os.path.join(out, name + ".glb")
         fn(path)
         print("wrote", os.path.normpath(path), os.path.getsize(path) // 1024, "KB")

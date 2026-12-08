@@ -3,9 +3,22 @@
 A modern-era 3D real-time strategy game on a custom C++20 / Vulkan engine, for Windows PC first.
 The design doc covers the four nations, unit rosters, economy, unit AI and milestones.
 
-This is **milestone 1: the engine prototype**. It has a deterministic fixed-point simulation, flow-field
-pathfinding, fog of war, replays, and a Vulkan renderer that draws terrain, water and 1,000 instanced
-placeholder units. You can select units and give move orders.
+This is **milestone 2: the Varkov Union slice**, built on the M1 engine (deterministic fixed-point
+simulation, flow-field pathfinding, fog of war, replays, Vulkan renderer).
+
+The Varkov Union is the armour and artillery nation. Its army:
+
+| Unit | Role | Main weapon |
+| --- | --- | --- |
+| Rifleman | Holds ground, kills infantry | Assault rifle, 45 m |
+| AT Soldier | Infantry tank-killer | Anti-tank rocket, 55 m (must stop to fire) |
+| IFV | Fast light armour | 30 mm autocannon, 70 m, plus a guided missile against vehicles |
+| Battle Tank | Heavy armour | 125 mm gun, 80 m, plus a coaxial machine gun |
+| Self-Propelled Gun | Long-range artillery | 152 mm howitzer, 60-400 m, splash damage, needs a spotter |
+
+Damage depends on weapon type against armour: rifles cannot scratch a tank, rockets and tank guns
+can, and artillery hurts everything in the blast. Units fire only at what their side can see.
+All stats live in `engine/sim/src/units.cpp`.
 
 ## Building on Windows
 
@@ -37,7 +50,9 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | Input | Action |
 | --- | --- |
 | Left drag / left click | Select units (Shift adds to the selection) |
-| Right click | Move the selected units (they form up at the target) |
+| Right click | Move the selected units (they form up at the target); on an enemy: attack it |
+| Ctrl + right click | Attack-move: move, but stop to fight anything on the way |
+| Alt + right click | Artillery barrage on that spot (self-propelled guns only) |
 | S | Stop |
 | Esc | Clear the selection |
 | W A X D, arrow keys, screen edges | Pan |
@@ -53,14 +68,16 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 ```
 rts_game [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
          [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
-         [--assets DIR] [--no-models]
+         [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]
 
 rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
 rts_headless --verify FILE
 ```
 
 - `--units` sets units per side (default 500, so 1,000 in total).
-- `--demo` has both sides receive random orders.
+- `--demo` has both sides receive random orders (mostly attack-moves, so they fight).
+- `--warmup` simulates that many ticks before the first frame; with no `--look`, the camera then
+  starts over the latest fighting. Handy with `--frames` and `--screenshot`.
 - Every match is recorded to `last.rtsreplay`. `rts_game --replay last.rtsreplay` plays it back, and
   `rts_headless --verify last.rtsreplay` re-simulates it and checks every tick's checksum.
 

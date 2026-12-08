@@ -7,15 +7,10 @@
 
 #include "rts/core/rng.hpp"
 #include "rts/sim/command.hpp"
+#include "rts/sim/units.hpp"
 #include "rts/sim/world.hpp"
 
 namespace rts::sim {
-
-enum UnitKindId : std::uint16_t {
-    kInfantry = 0,
-    kIfv = 1,
-    kTank = 2,
-};
 
 struct ScenarioDesc {
     std::uint32_t unitsPerTeam = 500;

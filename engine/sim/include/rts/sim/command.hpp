@@ -15,6 +15,9 @@ namespace rts::sim {
 enum class CommandType : std::uint8_t {
     Move = 1,
     Stop = 2,
+    AttackMove = 3,    // move, but stop to fight anything met on the way
+    Attack = 4,        // chase and destroy `targetUnit`
+    AttackGround = 5,  // fire at `target` (artillery barrages)
 };
 
 struct Command {
@@ -22,6 +25,7 @@ struct Command {
     std::uint8_t player = 0;     // issuing player (team)
     CommandType type = CommandType::Move;
     FVec2 target;
+    std::uint32_t targetUnit = 0xFFFFFFFFu;  // entity id for Attack
     std::vector<std::uint32_t> units;  // entity ids
 
     bool operator==(const Command&) const = default;

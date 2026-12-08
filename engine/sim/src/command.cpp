@@ -8,6 +8,7 @@ void writeCommand(ByteWriter& w, const Command& c) {
     w.u8(static_cast<std::uint8_t>(c.type));
     w.fixed(c.target.x);
     w.fixed(c.target.y);
+    w.u32(c.targetUnit);
     w.u32(static_cast<std::uint32_t>(c.units.size()));
     for (std::uint32_t id : c.units) w.u32(id);
 }
@@ -18,8 +19,9 @@ bool readCommand(ByteReader& r, Command& out) {
     out.type = static_cast<CommandType>(r.u8());
     out.target.x = r.fixed();
     out.target.y = r.fixed();
+    out.targetUnit = r.u32();
     std::uint32_t n = r.u32();
-    if (!r.ok() || n > 100000) return false;
+    if (!r.ok() || n > 100000 || out.type < CommandType::Move || out.type > CommandType::AttackGround) return false;
     out.units.resize(n);
     for (auto& id : out.units) id = r.u32();
     return r.ok();

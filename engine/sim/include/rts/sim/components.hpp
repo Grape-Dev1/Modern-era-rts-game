@@ -2,16 +2,21 @@
 
 // Simulation components. Plain data only; all logic lives in systems inside World.
 
+#include <array>
 #include <cstdint>
 #include <memory>
 
 #include "rts/core/fixed.hpp"
 #include "rts/sim/flowfield.hpp"
 #include "rts/sim/map.hpp"
+#include "rts/sim/units.hpp"
 
 namespace rts::sim {
 
 using TeamId = std::uint8_t;
+
+// "No entity" for entity ids stored as plain integers (commands, targets).
+inline constexpr std::uint32_t kNoEntity = 0xFFFFFFFFu;
 
 struct Transform {
     FVec2 pos;
@@ -50,6 +55,48 @@ struct MoveOrder {
     std::shared_ptr<const FlowField> field;    // shared by every unit in the same order
     Fixed bestDist = Fixed::max();
     std::uint16_t ticksWithoutProgress = 0;
+};
+
+// Set by attack-move orders: the unit stops to fight anything it meets, then carries on.
+struct AttackMove {};
+
+// Hit points. The unit is removed at the end of the tick its hp reaches zero.
+struct Health {
+    std::int32_t hp = 100;
+    std::int32_t maxHp = 100;
+};
+
+// Weapon state: one entry per weapon in the unit's UnitDef.
+struct Combat {
+    std::array<std::uint16_t, kMaxWeapons> cooldown{};          // ticks until the weapon can fire again
+    std::array<std::uint32_t, kMaxWeapons> target{kNoEntity, kNoEntity};
+    bool engaged = false;    // some weapon has a target in range (attack-move and must-stop weapons halt)
+    bool mustStop = false;   // a weapon that cannot fire on the move wants to fire
+};
+
+// An explicit attack order: chase a unit, or (artillery) shell a spot on the ground.
+struct AttackOrder {
+    std::uint32_t target = kNoEntity;
+    FVec2 ground;
+    bool groundOnly = false;
+    std::uint16_t repathIn = 0;  // ticks until the chase path is refreshed
+};
+
+// A shell, rocket or bullet in flight. It already knows whether it hits: the roll happens when
+// it is fired, so flight time only delays the damage.
+struct Projectile {
+    FVec2 from;
+    FVec2 to;
+    FVec2 pos;
+    FVec2 prevPos;
+    Fixed arcHeight;               // peak height above the straight line, for lobbed shells
+    std::uint16_t ticksLeft = 1;
+    std::uint16_t totalTicks = 1;
+    std::uint32_t target = kNoEntity;  // takes the direct hit when `hits` is true
+    bool hits = false;
+    TeamId team = 0;
+    std::uint16_t shooterKind = 0;
+    std::uint8_t weapon = 0;
 };
 
 }  // namespace rts::sim

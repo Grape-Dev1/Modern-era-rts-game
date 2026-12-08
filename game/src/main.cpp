@@ -3,6 +3,9 @@
 //   rts_game [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
 //            [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
 //            [--shaders DIR] [--assets DIR] [--no-models]
+//            [--warmup TICKS]   simulate this many ticks before the first frame (for screenshots)
+//            [--look X Z]       start the camera over this map position (metres)
+//            [--zoom HEIGHT]    start the camera this high above the ground (metres)
 
 #include <SDL3/SDL_filesystem.h>
 
@@ -33,10 +36,17 @@ int main(int argc, char** argv) {
         else if (is("--shaders")) opt.shaderDir = value();
         else if (is("--assets")) opt.assetDir = value();
         else if (is("--no-models")) opt.useModels = false;
+        else if (is("--warmup")) opt.warmupTicks = static_cast<std::uint32_t>(std::strtoul(value(), nullptr, 10));
+        else if (is("--zoom")) opt.cameraHeight = std::strtof(value(), nullptr);
+        else if (is("--look")) {
+            float x = std::strtof(value(), nullptr);
+            float z = std::strtof(value(), nullptr);
+            opt.lookAt = glm::vec2{x, z};
+        }
         else {
             std::fprintf(stderr,
                          "usage: %s [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
-                         "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models]\n",
+                         "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]\n",
                          argv[0]);
             return 2;
         }

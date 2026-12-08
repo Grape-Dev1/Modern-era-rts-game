@@ -29,8 +29,19 @@ struct UnitSpawn {
     TeamId team = 0;
     FVec2 pos;
     std::uint16_t kind = 0;
-    Mobility mobility{};
-    Fixed visionRange = 60_fx;
+    FVec2 facing{0_fx, 1_fx};
+};
+
+// Things that happened during the last tick, for sound and visual effects only. The client
+// reads them after step(); they never feed back into the simulation or its checksum.
+struct SimEvent {
+    enum class Type : std::uint8_t { Fire, Impact, Death };
+    Type type = Type::Fire;
+    FVec2 pos;
+    TeamId team = 0;
+    std::uint16_t kind = 0;    // unit kind (shooter for Fire/Impact, victim for Death)
+    std::uint8_t weapon = 0;
+    bool hit = false;          // Impact: the shot struck its target
 };
 
 class World {
@@ -46,7 +57,11 @@ public:
     entt::registry& registry() { return registry_; }
     const entt::registry& registry() const { return registry_; }
 
+    // Creates a unit with the stats from its UnitDef.
     entt::entity spawnUnit(const UnitSpawn& spawn);
+
+    // Effects of the last step() (shots, impacts, deaths). Cleared at the start of every step.
+    const std::vector<SimEvent>& events() const { return events_; }
 
     // Queues a command. Returns false if its tick has already been simulated.
     bool schedule(Command command);
@@ -67,8 +82,25 @@ private:
     void executeCommands();
     void executeMove(const Command& c);
     void executeStop(const Command& c);
+    void executeAttack(const Command& c);
+    void executeAttackGround(const Command& c);
+    // Gives `units` (already checked to belong to the player) formation slots around `target`.
+    void orderMove(const std::vector<entt::entity>& units, FVec2 target, bool attackMove);
+    std::vector<entt::entity> ownedUnits(const Command& c) const;
+
+    void buildCombatGrid();
+    void targetingSystem();
+    void attackOrderSystem();
     void movementSystem();
+    void weaponSystem();
+    void projectileSystem();
+    void applyDamage(entt::entity target, std::int32_t damage, DamageType type);
+    void deathSystem();
     void fogSystem();
+
+    // Is `e` a live unit that `team` may shoot at with this weapon from `from` right now?
+    bool canEngage(TeamId team, FVec2 from, const WeaponDef& w, std::uint32_t targetId, bool explicitOrder) const;
+    std::uint32_t findTarget(TeamId team, FVec2 from, const WeaponDef& w) const;
 
     WorldConfig config_;
     Map map_;
@@ -79,6 +111,22 @@ private:
     std::map<std::uint32_t, std::vector<Command>> pending_;
     std::uint32_t tick_ = 0;
     std::uint64_t lastChecksum_ = 0;
+    std::vector<SimEvent> events_;
+
+    // Every live unit, bucketed on a coarse grid each tick for range queries.
+    struct Combatant {
+        entt::entity e;
+        FVec2 pos;
+        TeamId team;
+        ArmorClass armor;
+    };
+    static constexpr std::int32_t kBucketCells = 4;  // bucket edge in map cells
+    std::vector<Combatant> combatants_;
+    std::vector<std::int32_t> bucketHead_;
+    std::vector<std::int32_t> bucketNext_;
+    std::int32_t bucketsX_ = 0;
+    std::int32_t bucketsY_ = 0;
+    std::vector<entt::entity> dead_;
 
     // Scratch buffers reused every tick.
     struct MoveScratch {

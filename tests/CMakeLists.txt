@@ -2,6 +2,7 @@ add_executable(rts_tests
     main.cpp
     test_fixed.cpp
     test_flowfield.cpp
+    test_combat.cpp
     test_determinism.cpp
     test_assets.cpp
 )

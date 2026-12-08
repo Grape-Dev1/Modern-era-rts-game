@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
     ScriptedOrders orders(seed + 2);
     ReplayRecorder recorder(config, scenario);
 
+    std::uint64_t shots = 0, hits = 0, deaths = 0;
     auto start = std::chrono::steady_clock::now();
     for (std::uint32_t t = 0; t < ticks; ++t) {
         for (auto& c : orders.generate(world)) {
@@ -69,11 +70,19 @@ int main(int argc, char** argv) {
         }
         world.step();
         recorder.recordTick(world.lastChecksum());
+        for (const SimEvent& ev : world.events()) {
+            if (ev.type == SimEvent::Type::Fire) ++shots;
+            if (ev.type == SimEvent::Type::Impact && ev.hit) ++hits;
+            if (ev.type == SimEvent::Type::Death) ++deaths;
+        }
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
     RTS_INFO("{} units x {} ticks in {:.1f} ms ({:.3f} ms/tick), final checksum {:016x}", units * 2, ticks, ms, ms / ticks,
              world.lastChecksum());
+    std::uint32_t alive[2] = {0, 0};
+    for (auto e : world.registry().view<const Owner, const Health>()) ++alive[world.registry().get<const Owner>(e).team % 2];
+    RTS_INFO("combat: {} shots, {} direct hits, {} units destroyed; survivors {} vs {}", shots, hits, deaths, alive[0], alive[1]);
     if (!recordPath.empty()) {
         if (!recorder.replay().save(recordPath)) {
             RTS_ERROR("could not write {}", recordPath);
