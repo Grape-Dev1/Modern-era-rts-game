@@ -10,6 +10,8 @@
 
 #include <glm/glm.hpp>
 
+#include "rts/net/session.hpp"
+#include "rts/net/transport.hpp"
 #include "rts/platform/window.hpp"
 #include "rts/render/camera.hpp"
 #include "rts/render/renderer.hpp"
@@ -43,6 +45,11 @@ struct GameOptions {
     std::uint32_t warmupTicks = 0;  // simulate before the first frame (screenshots, testing)
     std::optional<glm::vec2> lookAt;  // initial camera focus in metres
     float cameraHeight = 0.0f;        // initial camera height in metres (0 = default)
+    // Network play: host a match for one other player, or join someone's.
+    bool host = false;
+    std::uint16_t port = 27450;
+    std::string joinAddress;
+    std::string playerName = "Player";
 };
 
 class Game {
@@ -54,7 +61,7 @@ public:
 private:
     // Commands are scheduled this many ticks ahead, as lockstep multiplayer will need.
     static constexpr std::uint32_t kInputDelayTicks = 2;
-    static constexpr std::uint8_t kLocalPlayer = 0;
+    std::uint8_t kLocalPlayer = 0;  // our team (1 when we joined someone else's match)
 
     void stepSimulation();
     void startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset);
@@ -88,6 +95,10 @@ private:
     float terrainHeight(float x, float z) const;
     void buildFrame(float alpha);
     void updateTitle(float dt);
+    // Network play: read the network, start the match when everyone is in, report desyncs.
+    void updateNetwork();
+    void buildNetworkStatus();
+    bool online() const { return session_ != nullptr; }
 
     GameOptions options_;
     platform::Window window_;
@@ -100,6 +111,14 @@ private:
     std::unique_ptr<sim::ReplayRecorder> recorder_;
     std::optional<sim::Replay> playback_;
     std::unique_ptr<sim::ScriptedOrders> demo_;
+
+    std::unique_ptr<net::Transport> netTransport_;
+    std::unique_ptr<net::Session> session_;
+    bool netWaiting_ = false;          // in the network lobby, before the match starts
+    float netStall_ = 0.0f;            // seconds spent waiting for the other player's turn
+    bool netReported_ = false;
+    std::string netMessage_;           // shown on screen (errors, desync report paths)
+    std::vector<std::uint64_t> netChecksums_;
 
     std::vector<std::uint32_t> selection_;
     std::unordered_set<std::uint32_t> selectedSet_;

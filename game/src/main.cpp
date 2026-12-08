@@ -1,6 +1,7 @@
 // Modern Era RTS prototype client.
 //
 //   rts_game [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai]
+//            [--host [--port P] | --join ADDRESS[:PORT]] [--name NAME]   play online against one other person
 //            [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
 //            [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
 //            [--shaders DIR] [--assets DIR] [--no-models]
@@ -44,6 +45,10 @@ int main(int argc, char** argv) {
         else if (is("--nation")) opt.nations[0] = std::strcmp(value(), "vantor") == 0 ? rts::sim::Nation::Vantor : rts::sim::Nation::Varkov;
         else if (is("--enemy")) opt.nations[1] = std::strcmp(value(), "vantor") == 0 ? rts::sim::Nation::Vantor : rts::sim::Nation::Varkov;
         else if (is("--no-ai")) opt.noAi = true;
+        else if (is("--host")) opt.host = true;
+        else if (is("--join")) opt.joinAddress = value();
+        else if (is("--port")) opt.port = static_cast<std::uint16_t>(std::strtoul(value(), nullptr, 10));
+        else if (is("--name")) opt.playerName = value();
         else if (is("--map")) {
             const char* m = value();
             opt.map = std::strcmp(m, "random") == 0   ? rts::sim::MapPreset::Random
@@ -65,7 +70,7 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr,
-                         "usage: %s [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai] [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
+                         "usage: %s [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai] [--host [--port P] | --join ADDRESS[:PORT]] [--name NAME] [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
                          "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]\n",
                          argv[0]);
             return 2;

@@ -110,6 +110,21 @@ public:
     void addComputerPlayer(TeamId team, AiDifficulty difficulty);
     AiDifficulty computerDifficulty(TeamId team) const;
 
+    // What a computer player remembers between thinks.
+    struct AiBrain {
+        TeamId team = 0;
+        AiDifficulty difficulty = AiDifficulty::Normal;
+        std::uint32_t nextThink = 0;
+        std::uint32_t waves = 0;       // attack waves sent so far
+        std::uint32_t lastWaveTick = 0;
+        bool seenAir = false;          // enemy aircraft spotted at some point: buy anti-air
+    };
+    // A computer player that runs outside the simulation, like a human at a keyboard (for
+    // example a headless network player). It reads the world the same way the built-in computer
+    // does, but returns its orders instead of executing them, so they can be sent over the
+    // network like anyone else's. Returns nothing until the brain's next think is due.
+    std::vector<Command> botThink(AiBrain& brain);
+
     // Effects of the last step() (shots, impacts, deaths). Cleared at the start of every step.
     const std::vector<SimEvent>& events() const { return events_; }
 
@@ -175,7 +190,6 @@ private:
     void captureSystem();
     void economySystem();
     void aiSystem();
-    struct AiBrain;
     void think(AiBrain& brain);
     void issue(Command c);  // a command from inside the simulation (computer players)
     void fogSystem();
@@ -214,15 +228,8 @@ private:
     std::array<std::uint8_t, kMaxTeams> thinkTicks_{};
     std::array<PlayerState, kMaxTeams> players_{};
     bool victoryEnabled_ = false;
-    struct AiBrain {
-        TeamId team = 0;
-        AiDifficulty difficulty = AiDifficulty::Normal;
-        std::uint32_t nextThink = 0;
-        std::uint32_t waves = 0;       // attack waves sent so far
-        std::uint32_t lastWaveTick = 0;
-        bool seenAir = false;          // enemy aircraft spotted at some point: buy anti-air
-    };
     std::vector<AiBrain> brains_;
+    std::vector<Command>* commandSink_ = nullptr;  // set while a bot outside the simulation thinks
     TeamId winner_ = kNoWinner;
 
     // Scratch buffers reused every tick.
