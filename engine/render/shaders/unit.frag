@@ -9,7 +9,7 @@ layout(location = 3) in vec3 vWorld;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec3 c = shade(vColor, vNormal);
+    vec3 c = applyHaze(toneMap(shade(vColor, vNormal, sunShadow(vWorld, normalize(vNormal)))), vWorld);
     c = mix(c, vec3(0.45, 1.0, 0.45), vSelected * 0.45);
     outColor = vec4(c, 1.0);
 }
