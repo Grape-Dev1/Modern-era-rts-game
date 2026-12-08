@@ -22,6 +22,7 @@ std::vector<std::byte> Replay::serialize() const {
     w.u32(world.teams);
     w.u32(scenario.unitsPerTeam);
     w.u64(scenario.seed);
+    w.u8(static_cast<std::uint8_t>(scenario.mode));
     w.u32(static_cast<std::uint32_t>(commands.size()));
     for (const auto& c : commands) writeCommand(w, c);
     w.u32(static_cast<std::uint32_t>(checksums.size()));
@@ -42,8 +43,10 @@ std::optional<Replay> Replay::deserialize(const std::vector<std::byte>& bytes) {
     rp.world.teams = r.u32();
     rp.scenario.unitsPerTeam = r.u32();
     rp.scenario.seed = r.u64();
+    rp.scenario.mode = static_cast<ScenarioMode>(r.u8());
     if (!r.ok() || rp.world.map.width <= 0 || rp.world.map.height <= 0 || rp.world.map.width > 4096 ||
-        rp.world.map.height > 4096 || rp.world.teams == 0 || rp.world.teams > 8)
+        rp.world.map.height > 4096 || rp.world.teams == 0 || rp.world.teams > 8 ||
+        static_cast<std::uint8_t>(rp.scenario.mode) > 1)
         return std::nullopt;
     std::uint32_t n = r.u32();
     for (std::uint32_t i = 0; i < n && r.ok(); ++i) {

@@ -31,6 +31,7 @@ void World::setSoldierProfile(TeamId team, Autonomy autonomy, std::uint8_t think
 
 entt::entity World::spawnUnit(const UnitSpawn& s) {
     const UnitDef& def = unitDef(s.kind);
+    if (def.building) return spawnBuilding(s.team, s.kind, s.pos, true);
     auto e = registry_.create();
     FVec2 pos = map_.clampToMap(s.pos);
     FVec2 facing = s.facing.normalized();
@@ -68,6 +69,10 @@ void World::step() {
     weaponSystem();
     projectileSystem();
     deathSystem();
+    constructionSystem();
+    productionSystem();
+    captureSystem();
+    economySystem();
     fogSystem();
     lastChecksum_ = computeChecksum();
     ++tick_;
@@ -89,6 +94,10 @@ void World::executeCommands() {
             case CommandType::AttackGround: executeAttackGround(c); break;
             case CommandType::SetAutonomy: executeSetAutonomy(c); break;
             case CommandType::SetStance: executeSetStance(c); break;
+            case CommandType::Build: executeBuild(c); break;
+            case CommandType::Train: executeTrain(c); break;
+            case CommandType::SetRally: executeSetRally(c); break;
+            case CommandType::CancelTrain: executeCancelTrain(c); break;
         }
     }
 }
@@ -427,7 +436,28 @@ std::uint64_t World::computeChecksum() const {
         h.add(so.spot.x.raw());
         h.add(so.spot.y.raw());
     }
-    for (std::uint32_t t = 0; t < kMaxTeams; ++t) h.add(static_cast<std::uint32_t>(autonomy_[t]) | static_cast<std::uint32_t>(thinkTicks_[t]) << 8);
+    for (std::uint32_t t = 0; t < kMaxTeams; ++t) {
+        h.add(static_cast<std::uint32_t>(autonomy_[t]) | static_cast<std::uint32_t>(thinkTicks_[t]) << 8 |
+              static_cast<std::uint32_t>(players_[t].defeated ? 1 : 0) << 16);
+        h.add(players_[t].supply);
+    }
+    h.add(static_cast<std::uint32_t>(winner_));
+    auto buildings = registry_.view<const Building>();
+    for (auto e : buildings) {
+        const auto& b = buildings.get<const Building>(e);
+        h.add(idOf(e));
+        h.add(static_cast<std::uint32_t>(b.progress) | static_cast<std::uint32_t>(b.trainTicks) << 16);
+        if (const auto* hp = registry_.try_get<Health>(e)) h.add(hp->hp);
+        for (std::uint16_t k : b.queue) h.add(static_cast<std::uint32_t>(k));
+        h.add(b.rally.x.raw());
+        h.add(b.rally.y.raw());
+    }
+    auto points = registry_.view<const CapturePoint>();
+    for (auto e : points) {
+        const auto& cp = points.get<const CapturePoint>(e);
+        h.add(static_cast<std::uint32_t>(cp.owner) | static_cast<std::uint32_t>(cp.capturer) << 8);
+        h.add(cp.progress);
+    }
     auto shots = registry_.view<const Projectile>();
     for (auto e : shots) {
         const auto& p = shots.get<const Projectile>(e);

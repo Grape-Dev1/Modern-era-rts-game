@@ -12,13 +12,25 @@
 
 namespace rts::sim {
 
-struct ScenarioDesc {
-    std::uint32_t unitsPerTeam = 500;
-    std::uint64_t seed = 7;
+enum class ScenarioMode : std::uint8_t {
+    Battle = 0,    // two big armies, no bases: soak and determinism tests
+    Skirmish = 1,  // headquarters, a few starting units, supply points; destroy the enemy HQ to win
 };
 
-// Spawns two armies in opposite corners of the map. Deterministic for a given desc.
+struct ScenarioDesc {
+    std::uint32_t unitsPerTeam = 500;  // Battle only
+    std::uint64_t seed = 7;
+    ScenarioMode mode = ScenarioMode::Battle;
+};
+
+// Sets up the match. Deterministic for a given desc.
 void spawnScenario(World& world, const ScenarioDesc& desc);
+
+// Skirmish start: supply, headquarters, starting squad, supply points.
+inline constexpr std::int32_t kStartingSupply = 800;
+
+// The centre of a spot near `near` where a building of `kind` fits, searching outward.
+FVec2 findBuildingSpot(const World& world, std::uint16_t kind, FVec2 near, std::int32_t maxRadiusCells = 40);
 
 // Generates random move orders for every team, for soak and determinism testing.
 class ScriptedOrders {

@@ -1,6 +1,7 @@
 add_library(rts_sim
     src/combat.cpp
     src/command.cpp
+    src/economy.cpp
     src/flowfield.cpp
     src/fog.cpp
     src/map.cpp

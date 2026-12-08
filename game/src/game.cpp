@@ -10,6 +10,7 @@
 #include "rts/assets/model.hpp"
 #include "rts/core/log.hpp"
 #include "rts/sim/scenario.hpp"
+#include "hud.hpp"
 
 namespace rts::game {
 
@@ -81,7 +82,8 @@ constexpr glm::vec4 kWreckColor{0.08f, 0.075f, 0.07f, 1.0f};
 
 Game::Game(const GameOptions& options) : options_(options), window_("Modern Era RTS", 1600, 900) {
     sim::WorldConfig config;
-    sim::ScenarioDesc scenario{options.unitsPerTeam, options.seed + 1};
+    sim::ScenarioDesc scenario{options.unitsPerTeam, options.seed + 1,
+                               options.battle ? sim::ScenarioMode::Battle : sim::ScenarioMode::Skirmish};
     if (!options.replayPath.empty()) {
         playback_ = sim::Replay::load(options.replayPath);
         if (!playback_) throw std::runtime_error("cannot read replay " + options.replayPath);
@@ -120,6 +122,12 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
 
     // Start looking at the player's army.
     camera_.focus = {map.worldWidth().toFloat() * 0.25f, map.worldHeight().toFloat() * 0.25f};
+    for (auto e : world_->registry().view<const sim::Building, const sim::Owner, const sim::Transform>()) {
+        if (world_->registry().get<const sim::Owner>(e).team != kLocalPlayer) continue;
+        const auto& tr = world_->registry().get<const sim::Transform>(e);
+        camera_.focus = {tr.pos.x.toFloat() + 30.0f, tr.pos.y.toFloat() + 30.0f};  // start over our HQ
+        camera_.height = 180.0f;
+    }
     if (options.lookAt) camera_.focus = *options.lookAt;
 
     for (std::uint32_t t = 0; t < options.warmupTicks; ++t) stepSimulation();
@@ -223,6 +231,16 @@ std::optional<std::uint32_t> Game::pickEnemy(glm::vec2 pixel) const {
             best = sim::World::idOf(e);
         }
     }
+    if (best) return best;
+    // Enemy buildings: anywhere on the footprint.
+    if (auto ground = pickGround(pixel)) {
+        for (auto e : reg.view<const sim::Building, const sim::Transform, const sim::Owner, const sim::UnitKind>()) {
+            const auto& tr = reg.get<const sim::Transform>(e);
+            if (reg.get<const sim::Owner>(e).team == kLocalPlayer || !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
+            float half = static_cast<float>(sim::unitDef(reg.get<const sim::UnitKind>(e).id).footprint) * 2.0f;
+            if (std::abs(ground->x - tr.pos.x.toFloat()) <= half && std::abs(ground->z - tr.pos.y.toFloat()) <= half) return sim::World::idOf(e);
+        }
+    }
     return best;
 }
 
@@ -232,6 +250,24 @@ std::optional<std::uint32_t> Game::pickEnemy(glm::vec2 pixel) const {
 void Game::issueOrder() {
     if (selection_.empty() || playback_) return;
     glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    const auto& reg = world_->registry();
+    bool onlyBuildings = std::all_of(selection_.begin(), selection_.end(),
+                                     [&](std::uint32_t id) { return reg.all_of<sim::Building>(sim::World::entityOf(id)); });
+    if (onlyBuildings) {
+        auto hit = pickGround(mouse);
+        if (!hit) return;
+        sim::Command c;
+        c.tick = world_->tick() + kInputDelayTicks;
+        c.player = kLocalPlayer;
+        c.type = sim::CommandType::SetRally;
+        c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};
+        c.units = selection_;
+        submit(std::move(c));
+        moveMarker_ = hit;
+        moveMarkerTime_ = 1.0f;
+        markerColor_ = {0.4f, 0.8f, 1.0f};
+        return;
+    }
     sim::Command c;
     c.tick = world_->tick() + kInputDelayTicks;
     c.player = kLocalPlayer;
@@ -455,6 +491,250 @@ void Game::setStance(sim::Stance st) {
     submit(std::move(c));
 }
 
+
+namespace {
+
+struct Part {
+    glm::vec3 offset;  // local: x right, y up, z forward (metres)
+    glm::vec3 size;
+    int color;         // 0 concrete, 1 dark, 2 team, 3 metal, 4 glass
+};
+
+// Stand-in building shapes made of boxes until real models exist.
+std::vector<Part> buildingParts(std::uint16_t kind) {
+    switch (kind) {
+        case sim::kHeadquarters:
+            return {{{0, 0, 0}, {17, 5, 17}, 0},       {{0, 5, -1}, {12, 3.5f, 11}, 0},   {{-5.5f, 0, -5.5f}, {4, 14, 4}, 1},
+                    {{0, 8.5f, -1}, {9, 0.4f, 8}, 2},  {{-5.5f, 14, -5.5f}, {0.3f, 9, 0.3f}, 3}, {{3, 8.5f, 4}, {2.5f, 1.2f, 2.5f}, 3},
+                    {{0, 1.2f, 8.6f}, {6, 2.4f, 0.3f}, 4}, {{6, 5, 6}, {3.5f, 0.6f, 3.5f}, 2}};
+        case sim::kBarracks:
+            return {{{0, 0, 3.5f}, {14, 4, 5.5f}, 0}, {{0, 0, -3.5f}, {14, 4, 5.5f}, 0}, {{0, 4, 3.5f}, {14.4f, 0.5f, 6}, 1},
+                    {{0, 4, -3.5f}, {14.4f, 0.5f, 6}, 1}, {{0, 4.5f, 3.5f}, {4, 0.2f, 3}, 2}, {{-6, 0, 0}, {1.5f, 6, 1.5f}, 3},
+                    {{0, 0, 0}, {3, 3, 1.4f}, 1}};
+        default:  // vehicle factory
+            return {{{0, 0, -1}, {18, 8, 15}, 0},  {{0, 8, -1}, {18.6f, 0.8f, 15.6f}, 1}, {{0, 0, 6.6f}, {10, 6.5f, 0.4f}, 1},
+                    {{0, 8.8f, -1}, {6, 0.2f, 12}, 2}, {{-7, 8, -6}, {1.5f, 6, 1.5f}, 3},    {{7, 0, -8}, {4, 3, 3}, 3},
+                    {{0, 0, 8.5f}, {10, 0.15f, 4}, 1}};
+    }
+}
+
+glm::vec4 partColor(int c, glm::vec4 team, bool built) {
+    glm::vec4 col;
+    switch (c) {
+        case 0: col = {0.46f, 0.45f, 0.40f, 1.0f}; break;
+        case 1: col = {0.17f, 0.18f, 0.17f, 1.0f}; break;
+        case 2: col = team * glm::vec4(0.8f, 0.8f, 0.8f, 1.0f); break;
+        case 3: col = {0.3f, 0.31f, 0.3f, 1.0f}; break;
+        default: col = {0.1f, 0.14f, 0.18f, 1.0f}; break;
+    }
+    if (!built) col = glm::mix(col, glm::vec4{0.75f, 0.68f, 0.45f, 1.0f}, 0.45f);  // raw timber and scaffolding
+    col.a = 1.0f;
+    return col;
+}
+
+}  // namespace
+
+void Game::buildBuildings(float /*alpha*/) {
+    auto& reg = world_->registry();
+    const sim::Map& map = world_->map();
+    auto view = reg.view<const sim::Building, const sim::Transform, const sim::Owner, const sim::UnitKind>();
+    for (auto e : view) {
+        const auto& tr = view.get<const sim::Transform>(e);
+        sim::TeamId team = view.get<const sim::Owner>(e).team;
+        if (team != kLocalPlayer && world_->fog().at(kLocalPlayer, map.cellOf(tr.pos)) == sim::Visibility::Unexplored) continue;
+        std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
+        const auto& b = view.get<const sim::Building>(e);
+        const sim::UnitDef& def = sim::unitDef(kind);
+        float progress = b.complete ? 1.0f : 0.15f + 0.85f * static_cast<float>(b.progress) / static_cast<float>(std::max<int>(def.buildTicks, 1));
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        float yaw = std::atan2(tr.facing.x.toFloat(), tr.facing.y.toFloat());
+        // Snap to the nearest quarter turn so buildings sit square on the grid.
+        yaw = std::round(yaw / 1.5707963f) * 1.5707963f;
+        float c = std::cos(yaw), sn = std::sin(yaw);
+        float half = static_cast<float>(def.footprint) * 2.0f;
+        float ground = std::min({terrainHeight(x - half, z - half), terrainHeight(x + half, z - half), terrainHeight(x - half, z + half),
+                                 terrainHeight(x + half, z + half), terrainHeight(x, z)});
+        float sel = selectedSet_.count(sim::World::idOf(e)) ? 1.0f : 0.0f;
+        // Foundation slab hides uneven ground.
+        instances_.push_back({glm::vec4(x, ground - 1.5f, z, yaw), glm::vec4(half * 2.0f + 1.0f, 2.0f, half * 2.0f + 1.0f, sel), {0.3f, 0.29f, 0.26f, 1.0f}});
+        for (const Part& p : buildingParts(kind)) {
+            glm::vec3 o = p.offset * glm::vec3(1.0f, progress, 1.0f);
+            glm::vec3 world{x + c * o.x + sn * o.z, ground + 0.5f + o.y, z - sn * o.x + c * o.z};
+            instances_.push_back({glm::vec4(world, yaw), glm::vec4(p.size * glm::vec3(1.0f, progress, 1.0f), sel), partColor(p.color, teamColor(team), b.complete)});
+        }
+    }
+
+    // Supply points: a slab, a mast and a flag in the owner's colour (white when neutral).
+    auto points = reg.view<const sim::CapturePoint, const sim::Transform>();
+    for (auto e : points) {
+        const auto& cp = points.get<const sim::CapturePoint>(e);
+        const auto& tr = points.get<const sim::Transform>(e);
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat(), y = terrainHeight(x, z);
+        glm::vec4 flag = cp.owner == sim::CapturePoint::kNeutral ? glm::vec4{0.85f, 0.85f, 0.8f, 1.0f} : teamColor(cp.owner);
+        instances_.push_back({glm::vec4(x, y - 0.4f, z, 0.0f), glm::vec4(7.0f, 0.7f, 7.0f, 0.0f), {0.35f, 0.33f, 0.28f, 1.0f}});
+        instances_.push_back({glm::vec4(x - 2.0f, y + 0.3f, z - 2.0f, 0.4f), glm::vec4(2.0f, 1.4f, 1.4f, 0.0f), {0.33f, 0.36f, 0.26f, 1.0f}});
+        instances_.push_back({glm::vec4(x, y, z, 0.0f), glm::vec4(0.25f, 10.0f, 0.25f, 0.0f), {0.3f, 0.3f, 0.3f, 1.0f}});
+        instances_.push_back({glm::vec4(x + 1.6f, y + 8.0f, z, 0.0f), glm::vec4(3.0f, 1.8f, 0.12f, 0.0f), flag});
+        glm::vec2 sp;
+        if (cp.progress < sim::CapturePoint::kFull && cp.progress > 0 && camera_.worldToScreen({x, y + 12.0f, z}, renderer_->viewportSize(), sp)) {
+            float frac = static_cast<float>(cp.progress) / static_cast<float>(sim::CapturePoint::kFull);
+            sim::TeamId who = cp.owner != sim::CapturePoint::kNeutral ? cp.owner : cp.capturer;
+            overlay_.push_back({sp - glm::vec2(21, 4), sp + glm::vec2(21, 4), {0, 0, 0, 0.7f}});
+            overlay_.push_back({sp - glm::vec2(20, 3), sp + glm::vec2(-20 + 40 * frac, 3), teamColor(who)});
+        }
+    }
+
+    // Placement ghost: green where the building fits, red where it does not.
+    if (placing_) {
+        if (auto hit = pickGround({input_.mouseX, input_.mouseY})) {
+            FVec2 want{Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};
+            bool ok = world_->canPlaceBuilding(kLocalPlayer, *placing_, want) &&
+                      world_->player(kLocalPlayer).supplyWhole() >= sim::unitDef(*placing_).cost;
+            FVec2 at = world_->snapBuilding(*placing_, want);
+            float side = static_cast<float>(sim::unitDef(*placing_).footprint) * map.cellSize().toFloat();
+            float gx = at.x.toFloat(), gz = at.y.toFloat();
+            glm::vec4 col = ok ? glm::vec4{0.3f, 1.0f, 0.4f, 2.0f} : glm::vec4{1.0f, 0.25f, 0.2f, 2.0f};
+            instances_.push_back({glm::vec4(gx, terrainHeight(gx, gz), gz, 0.0f), glm::vec4(side, 0.6f, side, 0.0f), col});
+            instances_.push_back({glm::vec4(gx, terrainHeight(gx, gz), gz, 0.0f), glm::vec4(side * 0.8f, 4.0f, side * 0.8f, 0.0f),
+                                  col * glm::vec4(0.5f, 0.5f, 0.5f, 1.0f)});
+        }
+    }
+}
+
+void Game::buildHud() {
+    Hud hud(overlay_);
+    buttons_.clear();
+    glm::vec2 vp = renderer_->viewportSize();
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    const sim::PlayerState& me = world_->player(kLocalPlayer);
+    const bool skirmish = !options_.battle;
+    const glm::vec4 fg{0.93f, 0.95f, 0.86f, 1.0f}, dim{0.7f, 0.74f, 0.66f, 1.0f}, panel{0.05f, 0.06f, 0.05f, 0.78f};
+    char buf[160];
+
+    // ---- Top bar: supply, income, autonomy, army sizes.
+    hud.rect({0, 0}, {vp.x, 30}, panel);
+    float x = 12;
+    if (skirmish) {
+        std::snprintf(buf, sizeof(buf), "SUPPLY %d", me.supplyWhole());
+        x += hud.text({x, 8}, buf, 2.0f, {1.0f, 0.86f, 0.45f, 1.0f}) + 10;
+        std::snprintf(buf, sizeof(buf), "+%d/S", me.incomePerSecond());
+        x += hud.text({x, 8}, buf, 2.0f, dim) + 30;
+    }
+    std::snprintf(buf, sizeof(buf), "ARMY %u VS %u", armyCount_[0], armyCount_[1]);
+    x += hud.text({x, 8}, buf, 2.0f, fg) + 30;
+    hud.text({x, 8}, "UNIT AUTONOMY:", 2.0f, dim);
+    x += Hud::textWidth("UNIT AUTONOMY:", 2.0f) + 8;
+    const char* names[3] = {"OFF", "LIMITED", "FULL"};
+    for (int a = 2; a >= 0; --a) {
+        bool on = static_cast<int>(world_->autonomy(kLocalPlayer)) == a;
+        float w = Hud::textWidth(names[a], 2.0f) + 12;
+        glm::vec2 lo{x, 4}, hi{x + w, 26};
+        bool hover = mouse.x >= lo.x && mouse.x <= hi.x && mouse.y >= lo.y && mouse.y <= hi.y;
+        hud.rect(lo, hi, on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : (hover ? glm::vec4{0.2f, 0.24f, 0.18f, 0.9f} : glm::vec4{0.1f, 0.12f, 0.1f, 0.9f}));
+        hud.text({x + 6, 8}, names[a], 2.0f, on ? fg : dim);
+        buttons_.push_back({lo, hi, HudButton::Action::Autonomy, static_cast<std::uint16_t>(a), true});
+        x += w + 4;
+    }
+    std::snprintf(buf, sizeof(buf), "%.0f FPS", static_cast<double>(fps_));
+    hud.text({vp.x - Hud::textWidth(buf, 2.0f) - 12, 8}, buf, 2.0f, dim);
+
+    // ---- Bottom panel: production for a selected building, otherwise the build menu.
+    if (skirmish && !playback_) {
+        const float ph = 92;
+        glm::vec2 lo{0, vp.y - ph};
+        hud.rect(lo, vp, panel);
+        auto& reg = world_->registry();
+        auto bid = panelBuilding();
+        float bx = 14;
+        if (bid) {
+            entt::entity be = sim::World::entityOf(*bid);
+            std::uint16_t kind = reg.get<sim::UnitKind>(be).id;
+            const auto& b = reg.get<sim::Building>(be);
+            const auto& hp = reg.get<sim::Health>(be);
+            hud.text({bx, lo.y + 10}, sim::unitDef(kind).name, 2.0f, fg);
+            std::snprintf(buf, sizeof(buf), "HP %d / %d", hp.hp, hp.maxHp);
+            hud.text({bx, lo.y + 32}, buf, 1.5f, dim);
+            if (!b.complete) {
+                std::snprintf(buf, sizeof(buf), "UNDER CONSTRUCTION %d%%",
+                              static_cast<int>(100 * b.progress / std::max<int>(sim::unitDef(kind).buildTicks, 1)));
+                hud.text({bx, lo.y + 46}, buf, 1.5f, {1.0f, 0.8f, 0.4f, 1.0f});
+            } else if (kind == sim::kHeadquarters) {
+                hud.text({bx, lo.y + 46}, "EARNS 3 SUPPLY/S. LOSE IT, LOSE THE MATCH.", 1.5f, dim);
+            }
+            bx = 330;
+            if (b.complete) {
+                for (std::uint16_t k = 0; k < sim::kUnitKindCount; ++k) {
+                    const sim::UnitDef& d = sim::unitDef(k);
+                    if (d.producedBy != kind) continue;
+                    std::snprintf(buf, sizeof(buf), "%d SUPPLY  %ds", d.cost, d.buildTicks / 20);
+                    bool can = me.supplyWhole() >= d.cost && b.queue.size() < 5;
+                    glm::vec2 blo{bx, lo.y + 10};
+                    hud.button(blo, {170, 46}, d.name, buf, mouse, can);
+                    buttons_.push_back({blo, blo + glm::vec2(170, 46), HudButton::Action::Train, k, can});
+                    bx += 178;
+                }
+                // Queue: the unit in training with its progress, then the rest.
+                float qx = bx + 20;
+                for (std::size_t i = 0; i < b.queue.size(); ++i) {
+                    const sim::UnitDef& d = sim::unitDef(b.queue[i]);
+                    glm::vec2 qlo{qx, lo.y + 12};
+                    hud.rect(qlo, qlo + glm::vec2(80, 40), {0.12f, 0.14f, 0.12f, 0.95f});
+                    std::string_view nm = d.name;
+                    hud.text(qlo + glm::vec2(4, 6), nm.substr(0, 8), 1.5f, fg);
+                    if (i == 0) {
+                        float f = static_cast<float>(b.trainTicks) / static_cast<float>(std::max<int>(d.buildTicks, 1));
+                        hud.rect(qlo + glm::vec2(4, 28), qlo + glm::vec2(4 + 72 * f, 34), {0.4f, 0.85f, 0.35f, 1.0f});
+                    }
+                    qx += 86;
+                }
+                if (!b.queue.empty()) {
+                    glm::vec2 clo{qx + 6, lo.y + 12};
+                    hud.button(clo, {74, 40}, "X", "CANCEL", mouse, true);
+                    buttons_.push_back({clo, clo + glm::vec2(74, 40), HudButton::Action::Cancel, 0, true});
+                }
+                hud.text({14, lo.y + 66}, "RIGHT CLICK THE GROUND TO SET THE RALLY POINT", 1.5f, dim);
+            }
+        } else {
+            hud.text({bx, lo.y + 10}, "BUILD", 2.0f, fg);
+            hud.text({bx, lo.y + 32}, "NEAR YOUR BASE", 1.5f, dim);
+            bx = 150;
+            const std::uint16_t menu[2] = {sim::kBarracks, sim::kFactory};
+            const char* keys[2] = {"[B] ", "[V] "};
+            for (int i = 0; i < 2; ++i) {
+                const sim::UnitDef& d = sim::unitDef(menu[i]);
+                std::snprintf(buf, sizeof(buf), "%s%d SUPPLY  %ds", keys[i], d.cost, d.buildTicks / 20);
+                bool can = me.supplyWhole() >= d.cost;
+                glm::vec2 blo{bx, lo.y + 10};
+                hud.button(blo, {200, 46}, d.name, buf, mouse, can);
+                buttons_.push_back({blo, blo + glm::vec2(200, 46), HudButton::Action::Build, menu[i], can});
+                bx += 208;
+            }
+            hud.text({bx + 20, lo.y + 14}, placing_ ? "LEFT CLICK TO PLACE, RIGHT CLICK TO CANCEL, SHIFT TO PLACE MORE"
+                                                    : "SELECT A BUILDING TO TRAIN UNITS. CAPTURE SUPPLY POINTS WITH INFANTRY.",
+                     1.0f, dim);
+            if (!selection_.empty()) {
+                std::snprintf(buf, sizeof(buf), "%zu SELECTED", selection_.size());
+                hud.text({bx + 20, lo.y + 34}, buf, 2.0f, fg);
+            }
+        }
+        // The panel itself swallows clicks.
+        buttons_.push_back({lo, vp, HudButton::Action::Build, 0xFFFF, false});
+    }
+
+    // ---- Victory / defeat banner.
+    sim::TeamId winner = world_->winner();
+    if (winner != sim::World::kNoWinner) {
+        const char* msg = winner == kLocalPlayer ? "VICTORY" : "DEFEAT";
+        glm::vec4 col = winner == kLocalPlayer ? glm::vec4{0.5f, 1.0f, 0.5f, 1.0f} : glm::vec4{1.0f, 0.4f, 0.35f, 1.0f};
+        float w = Hud::textWidth(msg, 8.0f);
+        glm::vec2 c = vp * 0.5f;
+        hud.rect({0, c.y - 60}, {vp.x, c.y + 60}, {0, 0, 0, 0.55f});
+        hud.text({c.x - w / 2, c.y - 40}, msg, 8.0f, col);
+        const char* sub = winner == kLocalPlayer ? "THE ENEMY HEADQUARTERS IS DESTROYED" : "YOUR HEADQUARTERS IS DESTROYED";
+        hud.text({c.x - Hud::textWidth(sub, 2.0f) / 2, c.y + 24}, sub, 2.0f, fg);
+    }
+}
+
 void Game::buildHealthBars() {
     auto& reg = world_->registry();
     const sim::Map& map = world_->map();
@@ -471,10 +751,11 @@ void Game::buildHealthBars() {
         if (team != kLocalPlayer && !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
         std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
         bool inf = isInfantryKind(kind);
+        bool bld = sim::isBuilding(kind);
         float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
         glm::vec2 sp;
-        if (!camera_.worldToScreen({x, terrainHeight(x, z) + (inf ? 2.8f : 4.0f), z}, vp, sp)) continue;
-        float w = inf ? 16.0f : 30.0f;
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + (inf ? 2.8f : (bld ? 14.0f : 4.0f)), z}, vp, sp)) continue;
+        float w = inf ? 16.0f : (bld ? 60.0f : 30.0f);
         float frac = std::clamp(static_cast<float>(hp.hp) / static_cast<float>(hp.maxHp), 0.0f, 1.0f);
         glm::vec2 lo{sp.x - w * 0.5f, sp.y - 2.0f}, hi{sp.x + w * 0.5f, sp.y + 2.0f};
         overlay_.push_back({lo - glm::vec2(1.0f), hi + glm::vec2(1.0f), {0.0f, 0.0f, 0.0f, 0.65f}});
@@ -509,7 +790,7 @@ void Game::issueStop() {
 
 void Game::handleSelection() {
     using platform::MouseButton;
-    if (input_.pressed(MouseButton::Left)) {
+    if (input_.pressed(MouseButton::Left) && !mouseOverHud_ && !placing_) {
         dragging_ = true;
         dragStart_ = {input_.mouseX, input_.mouseY};
     }
@@ -532,7 +813,7 @@ void Game::handleSelection() {
     float bestDist = 14.0f;
     bool found = false;
     for (auto e : view) {
-        if (view.get<const sim::Owner>(e).team != kLocalPlayer) continue;
+        if (view.get<const sim::Owner>(e).team != kLocalPlayer || reg.all_of<sim::Building>(e)) continue;
         const auto& tr = view.get<const sim::Transform>(e);
         float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
         glm::vec2 s;
@@ -547,6 +828,22 @@ void Game::handleSelection() {
             }
         } else if (s.x >= lo.x && s.x <= hi.x && s.y >= lo.y && s.y <= hi.y && selectedSet_.insert(id).second) {
             selection_.push_back(id);
+        }
+    }
+    if (click && !found) {
+        // Clicked no unit: maybe one of our buildings (anywhere on its footprint).
+        if (auto ground = pickGround(end)) {
+            auto bview = reg.view<const sim::Building, const sim::Transform, const sim::Owner, const sim::UnitKind>();
+            for (auto e : bview) {
+                if (bview.get<const sim::Owner>(e).team != kLocalPlayer) continue;
+                const auto& tr = bview.get<const sim::Transform>(e);
+                float half = static_cast<float>(sim::unitDef(bview.get<const sim::UnitKind>(e).id).footprint) * 2.0f;
+                if (std::abs(ground->x - tr.pos.x.toFloat()) <= half && std::abs(ground->z - tr.pos.y.toFloat()) <= half) {
+                    std::uint32_t id = sim::World::idOf(e);
+                    if (selectedSet_.insert(id).second) selection_.push_back(id);
+                    break;
+                }
+            }
         }
     }
     if (click && found && selectedSet_.insert(best).second) selection_.push_back(best);
@@ -604,8 +901,87 @@ void Game::handleInput(float dt) {
     float groundH = terrainHeight(camera_.focus.x, camera_.focus.y);
     camera_.focusHeight += (groundH - camera_.focusHeight) * std::min(1.0f, dt * 6.0f);
 
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    mouseOverHud_ = false;
+    for (const auto& b : buttons_) mouseOverHud_ = mouseOverHud_ || (mouse.x >= b.lo.x && mouse.x <= b.hi.x && mouse.y >= b.lo.y && mouse.y <= b.hi.y);
+    if (input_.pressed(MouseButton::Left) && mouseOverHud_) handleHudClick();
+
+    if (input_.pressed(SDL_SCANCODE_B)) startPlacement(sim::kBarracks);
+    if (input_.pressed(SDL_SCANCODE_V)) startPlacement(sim::kFactory);
+    if (input_.pressed(SDL_SCANCODE_BACKSPACE)) cancelTrain();
+    if (placing_) {
+        if (input_.pressed(MouseButton::Right) || input_.pressed(SDL_SCANCODE_ESCAPE)) {
+            placing_.reset();
+        } else if (input_.pressed(MouseButton::Left) && !mouseOverHud_) {
+            if (auto hit = pickGround(mouse); hit && !playback_) {
+                sim::Command c;
+                c.tick = world_->tick() + kInputDelayTicks;
+                c.player = kLocalPlayer;
+                c.type = sim::CommandType::Build;
+                c.param = static_cast<std::uint8_t>(*placing_);
+                c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};
+                submit(std::move(c));
+            }
+            if (!(input_.down(SDL_SCANCODE_LSHIFT) || input_.down(SDL_SCANCODE_RSHIFT))) placing_.reset();
+        }
+        return;
+    }
+
     handleSelection();
     if (input_.pressed(MouseButton::Right)) issueOrder();
+}
+
+void Game::startPlacement(std::uint16_t kind) {
+    if (playback_) return;
+    placing_ = kind;
+    dragging_ = false;
+}
+
+std::optional<std::uint32_t> Game::panelBuilding() const {
+    const auto& reg = world_->registry();
+    for (std::uint32_t id : selection_) {
+        entt::entity e = sim::World::entityOf(id);
+        if (reg.valid(e) && reg.all_of<sim::Building>(e)) return id;
+    }
+    return std::nullopt;
+}
+
+void Game::trainUnit(std::uint16_t kind) {
+    if (playback_) return;
+    const auto& reg = world_->registry();
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::Train;
+    c.param = static_cast<std::uint8_t>(kind);
+    for (std::uint32_t id : selection_)
+        if (reg.all_of<sim::Building>(sim::World::entityOf(id))) c.units.push_back(id);
+    if (!c.units.empty()) submit(std::move(c));
+}
+
+void Game::cancelTrain() {
+    auto b = panelBuilding();
+    if (!b || playback_) return;
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::CancelTrain;
+    c.units = {*b};
+    submit(std::move(c));
+}
+
+void Game::handleHudClick() {
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    for (const auto& b : buttons_) {
+        if (!(mouse.x >= b.lo.x && mouse.x <= b.hi.x && mouse.y >= b.lo.y && mouse.y <= b.hi.y) || !b.enabled) continue;
+        switch (b.action) {
+            case HudButton::Action::Build: startPlacement(b.kind); break;
+            case HudButton::Action::Train: trainUnit(b.kind); break;
+            case HudButton::Action::Cancel: cancelTrain(); break;
+            case HudButton::Action::Autonomy: setAutonomy(static_cast<sim::Autonomy>(b.kind)); break;
+        }
+        return;
+    }
 }
 
 void Game::buildFrame(float alpha) {
@@ -619,6 +995,7 @@ void Game::buildFrame(float alpha) {
     armyCount_[0] = armyCount_[1] = 0;
     auto view = reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind>();
     for (auto e : view) {
+        if (reg.all_of<sim::Building>(e)) continue;  // drawn by buildBuildings
         const auto& tr = view.get<const sim::Transform>(e);
         sim::TeamId team = view.get<const sim::Owner>(e).team;
         ++armyCount_[team % 2];
@@ -646,6 +1023,7 @@ void Game::buildFrame(float alpha) {
     }
 
     buildTerrainFeatures();
+    buildBuildings(alpha);
     buildEffects(alpha);
     buildHealthBars();
 
@@ -659,6 +1037,7 @@ void Game::buildFrame(float alpha) {
         overlay_.push_back({lo, {lo.x + 1, hi.y}, line});
         overlay_.push_back({{hi.x - 1, lo.y}, hi, line});
     }
+    buildHud();
     if (moveMarker_ && moveMarkerTime_ > 0) {
         glm::vec2 s;
         if (camera_.worldToScreen(*moveMarker_, renderer_->viewportSize(), s)) {

@@ -22,8 +22,13 @@ enum UnitKindId : std::uint16_t {
     kTank = 2,
     kAtSoldier = 3,
     kArtillery = 4,
-    kUnitKindCount = 5,
+    // Buildings share the id space so the same systems (health, targeting, selection) see them.
+    kHeadquarters = 5,
+    kBarracks = 6,
+    kFactory = 7,
+    kUnitKindCount = 8,
 };
+inline constexpr std::uint16_t kNoKind = 0xFFFF;
 
 // What a unit is protected by. Damage is scaled by the weapon's DamageType against this.
 enum class ArmorClass : std::uint8_t { Infantry = 0, Light = 1, Heavy = 2, Building = 3 };
@@ -85,9 +90,17 @@ struct UnitDef {
     std::array<WeaponDef, kMaxWeapons> weapons{};
     std::uint8_t weaponCount = 0;
     bool infantry = false;
+
+    // Base building and production.
+    std::int32_t cost = 0;            // supply
+    std::uint16_t buildTicks = 0;     // time to train the unit or construct the building
+    std::uint16_t producedBy = kNoKind;  // building kind that trains this unit (kNoKind: none)
+    bool building = false;
+    std::int32_t footprint = 0;       // buildings: square side in map cells
 };
 
 const UnitDef& unitDef(std::uint16_t kind);
+inline bool isBuilding(std::uint16_t kind) { return unitDef(kind).building; }
 
 // True when the armour class is one this weapon will pick on its own.
 constexpr bool weaponWantsTarget(const WeaponDef& w, ArmorClass a) {

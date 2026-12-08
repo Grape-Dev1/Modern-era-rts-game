@@ -20,6 +20,15 @@
 
 namespace rts::sim {
 
+// Per-player economy and match state.
+struct PlayerState {
+    std::int32_t supply = 0;      // in hundredths, so income per tick stays a whole number
+    std::int32_t income = 0;      // hundredths per tick, recomputed every tick
+    bool defeated = false;
+    std::int32_t supplyWhole() const { return supply / 100; }
+    std::int32_t incomePerSecond() const { return income * 20 / 100; }
+};
+
 struct WorldConfig {
     std::uint64_t seed = 1;
     MapDesc map{};
@@ -68,6 +77,26 @@ public:
     // between decisions (computer opponents on Easy react slower, on Hard faster).
     void setSoldierProfile(TeamId team, Autonomy autonomy, std::uint8_t thinkTicks);
 
+    // Economy and match.
+    const PlayerState& player(TeamId team) const { return players_[team % kMaxTeams]; }
+    void setSupply(TeamId team, std::int32_t whole) { players_[team % kMaxTeams].supply = whole * 100; }
+    // Can `team` start a building of `kind` centred here? Checks ground, overlap and base range.
+    bool canPlaceBuilding(TeamId team, std::uint16_t kind, FVec2 centre) const;
+    // Snaps a building centre to the cell grid the way placement does.
+    FVec2 snapBuilding(std::uint16_t kind, FVec2 centre) const;
+    entt::entity spawnBuilding(TeamId team, std::uint16_t kind, FVec2 centre, bool complete);
+    entt::entity spawnCapturePoint(FVec2 pos);
+    // The winning team once every other team has lost its headquarters, else kNoWinner.
+    static constexpr TeamId kNoWinner = 0xFF;
+    TeamId winner() const { return winner_; }
+    // Enables victory checks (a skirmish). Plain battles never end.
+    void setVictoryEnabled(bool on) { victoryEnabled_ = on; }
+
+    static constexpr Fixed kBuildRange = 70_fx;  // new buildings go within this of an existing one
+    static constexpr std::int32_t kHqIncome = 15;     // hundredths per tick: 3 supply per second
+    static constexpr std::int32_t kPointIncome = 10;  // 2 supply per second per captured point
+    static constexpr Fixed kCaptureRadius = 15_fx;
+
     // Effects of the last step() (shots, impacts, deaths). Cleared at the start of every step.
     const std::vector<SimEvent>& events() const { return events_; }
 
@@ -94,6 +123,12 @@ private:
     void executeAttackGround(const Command& c);
     void executeSetAutonomy(const Command& c);
     void executeSetStance(const Command& c);
+    void executeBuild(const Command& c);
+    void executeTrain(const Command& c);
+    void executeSetRally(const Command& c);
+    void executeCancelTrain(const Command& c);
+    std::vector<entt::entity> ownedBuildings(const Command& c) const;
+    void setFootprint(FVec2 centre, std::int32_t footprint, bool occupied);
     // Gives `units` (already checked to belong to the player) formation slots around `target`.
     void orderMove(const std::vector<entt::entity>& units, FVec2 target, bool attackMove);
     std::vector<entt::entity> ownedUnits(const Command& c) const;
@@ -113,6 +148,10 @@ private:
     Fixed protection(entt::entity e) const;
     void applyDamage(entt::entity target, std::int32_t damage, DamageType type);
     void deathSystem();
+    void constructionSystem();
+    void productionSystem();
+    void captureSystem();
+    void economySystem();
     void fogSystem();
 
     // Is `e` a live unit that `team` may shoot at with this weapon from `from` right now?
@@ -146,6 +185,9 @@ private:
     std::vector<entt::entity> dead_;
     std::array<Autonomy, kMaxTeams> autonomy_{};
     std::array<std::uint8_t, kMaxTeams> thinkTicks_{};
+    std::array<PlayerState, kMaxTeams> players_{};
+    bool victoryEnabled_ = false;
+    TeamId winner_ = kNoWinner;
 
     // Scratch buffers reused every tick.
     struct MoveScratch {

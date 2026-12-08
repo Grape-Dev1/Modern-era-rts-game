@@ -67,6 +67,12 @@ public:
     // Battle damage creates new cover: shell craters and burnt-out wrecks. Never lowers cover.
     void addFeature(CellCoord c, Feature f, std::uint8_t cover);
     const std::vector<std::uint8_t>& coverGrid() const { return cover_; }
+
+    // Buildings occupy cells: land units cannot enter them while the building stands.
+    void setOccupied(CellCoord c, bool occupied);
+    bool occupied(CellCoord c) const { return inBounds(c) && occupied_[static_cast<std::size_t>(index(c))] != 0; }
+    // Ground a building could stand on (land, not too steep, not already built on).
+    bool buildable(CellCoord c) const { return inBounds(c) && landCost_[static_cast<std::size_t>(index(c))] != kBlocked && landCost_[static_cast<std::size_t>(index(c))] <= 24 && !occupied(c); }
     const std::vector<Feature>& features() const { return features_; }
 
 private:
@@ -80,6 +86,7 @@ private:
     std::vector<std::uint8_t> navalCost_;   // width * height
     std::vector<std::uint8_t> cover_;       // width * height
     std::vector<Feature> features_;         // width * height
+    std::vector<std::uint8_t> occupied_;    // width * height, 1 under a building
 };
 
 }  // namespace rts::sim

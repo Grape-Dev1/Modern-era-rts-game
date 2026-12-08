@@ -20,6 +20,21 @@ Damage depends on weapon type against armour: rifles cannot scratch a tank, rock
 can, and artillery hurts everything in the blast. Units fire only at what their side can see.
 All stats live in `engine/sim/src/units.cpp`.
 
+### Bases and economy
+
+`rts_game` now starts a **skirmish** (use `--battle` for the old two-army battle). Each side starts
+with a Headquarters, 800 Supply and a squad of six riflemen, two AT soldiers and an IFV.
+
+- **Supply** is the one resource. The HQ earns 3 per second; each **supply point** your infantry
+  capture adds 2 per second. Stand soldiers next to a flag to capture it (more soldiers, faster;
+  enemies present block it; an enemy point first turns neutral).
+- **Buildings** go up near your base: Barracks (300, trains riflemen and AT soldiers) and Vehicle
+  Factory (600, trains IFVs, tanks and self-propelled guns). Buildings block movement and can be
+  attacked; they start at 10 percent health and grow while under construction.
+- **Production:** select a building and click a unit in the bottom panel (up to 5 queued). Right
+  click the ground with a building selected to set its rally point. New units attack-move there.
+- **Victory:** destroy the enemy Headquarters.
+
 ### Soldier AI
 
 Soldiers decide for themselves, in the moment (`engine/sim/src/soldier_ai.cpp`). Each one tracks
@@ -71,8 +86,10 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | Ctrl + right click | Attack-move: move, but stop to fight anything on the way |
 | Alt + right click | Artillery barrage on that spot (self-propelled guns only) |
 | S | Stop |
-| Z | Cycle Unit Autonomy: Full, Limited, Off (shown in the title bar) |
+| Z | Cycle Unit Autonomy: Full, Limited, Off (also clickable in the top bar) |
 | G / H / N | Stance for the selected soldiers: Aggressive, Hold Position, Normal |
+| B / V | Place a Barracks / Vehicle Factory (left click to place, Shift to place more, right click to cancel) |
+| Backspace | Cancel the last unit queued at the selected building (refunded) |
 | Esc | Clear the selection |
 | W A X D, arrow keys, screen edges | Pan |
 | Mouse wheel | Zoom (limited: no close-ups) |
@@ -85,7 +102,7 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 ## Command line
 
 ```
-rts_game [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
+rts_game [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
          [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
          [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]
 
@@ -93,7 +110,8 @@ rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
 rts_headless --verify FILE
 ```
 
-- `--units` sets units per side (default 500, so 1,000 in total).
+- `--battle` plays the big two-army battle instead of a skirmish; `--units` sets its units per side
+  (default 500, so 1,000 in total).
 - `--demo` has both sides receive random orders (mostly attack-moves, so they fight).
 - `--warmup` simulates that many ticks before the first frame; with no `--look`, the camera then
   starts over the latest fighting. Handy with `--frames` and `--screenshot`.

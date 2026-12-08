@@ -32,6 +32,7 @@ struct GameOptions {
     std::string shaderDir;
     std::string assetDir;         // folder with models/ (unit .glb files)
     bool useModels = true;        // false = draw the M1 placeholder boxes
+    bool battle = false;          // M1/M2 mass battle instead of a skirmish with bases
     std::uint32_t warmupTicks = 0;  // simulate before the first frame (screenshots, testing)
     std::optional<glm::vec2> lookAt;  // initial camera focus in metres
     float cameraHeight = 0.0f;        // initial camera height in metres (0 = default)
@@ -60,6 +61,14 @@ private:
     void buildEffects(float alpha);
     void buildHealthBars();
     void buildTerrainFeatures();
+    void buildBuildings(float alpha);
+    void buildHud();
+    void handleHudClick();
+    void startPlacement(std::uint16_t kind);
+    void trainUnit(std::uint16_t kind);
+    void cancelTrain();
+    // The selected building that the production panel shows, if any.
+    std::optional<std::uint32_t> panelBuilding() const;
     void setAutonomy(sim::Autonomy a);
     void setStance(sim::Stance st);
     void submit(sim::Command command);
@@ -108,6 +117,18 @@ private:
         float yaw = 0.0f;
         glm::vec4 color{1.0f};
     };
+    // HUD buttons from the last drawn frame, for click handling.
+    struct HudButton {
+        glm::vec2 lo, hi;
+        enum class Action : std::uint8_t { Build, Train, Cancel, Autonomy } action;
+        std::uint16_t kind = 0;
+        bool enabled = true;
+    };
+    std::vector<HudButton> buttons_;
+    std::optional<std::uint16_t> placing_;  // building kind being placed
+    bool mouseOverHud_ = false;
+    float bannerTime_ = 0.0f;
+
     std::vector<Effect> effects_;
     std::optional<glm::vec2> lastFight_;
     std::uint32_t armyCount_[2] = {0, 0};

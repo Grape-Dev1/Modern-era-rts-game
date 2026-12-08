@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "rts/core/fixed.hpp"
 #include "rts/sim/flowfield.hpp"
@@ -97,6 +98,25 @@ struct Projectile {
     TeamId team = 0;
     std::uint16_t shooterKind = 0;
     std::uint8_t weapon = 0;
+};
+
+// A base building. Under construction until `progress` reaches the kind's buildTicks.
+struct Building {
+    std::uint16_t progress = 0;
+    bool complete = false;
+    std::vector<std::uint16_t> queue;  // unit kinds waiting to be trained, front first
+    std::uint16_t trainTicks = 0;      // progress on queue.front()
+    FVec2 rally;                       // where new units go
+};
+
+// A supply point on the map. Infantry standing next to it capture it for their side; every
+// owned point adds income.
+struct CapturePoint {
+    static constexpr TeamId kNeutral = 0xFF;
+    static constexpr std::int32_t kFull = 400;  // capture progress needed
+    TeamId owner = kNeutral;
+    TeamId capturer = kNeutral;  // side whose progress is counting while neutral
+    std::int32_t progress = 0;   // 0..kFull
 };
 
 // How much a player's units may decide for themselves (the "Unit Autonomy" setting).

@@ -340,7 +340,11 @@ void World::deathSystem() {
         const std::uint16_t kind = registry_.get<UnitKind>(e).id;
         // Losing a friend shakes the soldiers around; a destroyed vehicle leaves a wreck to hide behind.
         moraleShock(tr.pos, registry_.get<Owner>(e).team, unitDef(kind).infantry ? 12_fx : 20_fx);
-        if (!unitDef(kind).infantry) map_.addFeature(map_.cellOf(tr.pos), Feature::Wreck, 60);
+        if (unitDef(kind).building) {
+            setFootprint(tr.pos, unitDef(kind).footprint, false);
+        } else if (!unitDef(kind).infantry) {
+            map_.addFeature(map_.cellOf(tr.pos), Feature::Wreck, 60);
+        }
         events_.push_back({SimEvent::Type::Death, tr.pos, registry_.get<Owner>(e).team, registry_.get<UnitKind>(e).id, 0, false});
         registry_.destroy(e);
     }

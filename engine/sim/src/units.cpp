@@ -15,6 +15,9 @@ UnitDef makeRifleman() {
     d.maxHp = 100;
     d.armor = ArmorClass::Infantry;
     d.infantry = true;
+    d.cost = 60;
+    d.buildTicks = 8 * 20;
+    d.producedBy = kBarracks;
     WeaponDef rifle;
     rifle.name = "Assault rifle";
     rifle.range = 45_fx;
@@ -34,6 +37,8 @@ UnitDef makeAtSoldier() {
     UnitDef d = makeRifleman();
     d.name = "AT Soldier";
     d.maxSpeed = 3.6_fx;
+    d.cost = 100;
+    d.buildTicks = 10 * 20;
     WeaponDef rpg;
     rpg.name = "Anti-tank rocket";
     rpg.range = 55_fx;
@@ -71,6 +76,9 @@ UnitDef makeIfv() {
     d.vision = 80_fx;
     d.maxHp = 700;
     d.armor = ArmorClass::Light;
+    d.cost = 250;
+    d.buildTicks = 18 * 20;
+    d.producedBy = kFactory;
     WeaponDef cannon;
     cannon.name = "30 mm autocannon";
     cannon.range = 70_fx;
@@ -109,6 +117,9 @@ UnitDef makeTank() {
     d.vision = 80_fx;
     d.maxHp = 1600;
     d.armor = ArmorClass::Heavy;
+    d.cost = 450;
+    d.buildTicks = 25 * 20;
+    d.producedBy = kFactory;
     WeaponDef gun;
     gun.name = "125 mm gun";
     gun.range = 80_fx;
@@ -145,6 +156,9 @@ UnitDef makeArtillery() {
     d.vision = 50_fx;
     d.maxHp = 600;
     d.armor = ArmorClass::Light;
+    d.cost = 400;
+    d.buildTicks = 25 * 20;
+    d.producedBy = kFactory;
     WeaponDef howitzer;
     howitzer.name = "152 mm howitzer";
     howitzer.range = 400_fx;
@@ -165,8 +179,26 @@ UnitDef makeArtillery() {
     return d;
 }
 
+UnitDef makeBuilding(std::string_view name, std::int32_t hp, std::int32_t cost, std::uint16_t seconds, std::int32_t footprint) {
+    UnitDef d;
+    d.name = name;
+    d.radius = Fixed::fromInt(footprint) * 2;  // cells are 4 m: half the footprint side
+    d.vision = 70_fx;
+    d.maxHp = hp;
+    d.armor = ArmorClass::Building;
+    d.cost = cost;
+    d.buildTicks = static_cast<std::uint16_t>(seconds * 20);
+    d.building = true;
+    d.footprint = footprint;
+    return d;
+}
+
 const std::array<UnitDef, kUnitKindCount> kDefs = {
     makeRifleman(), makeIfv(), makeTank(), makeAtSoldier(), makeArtillery(),
+    // Headquarters: the heart of the base. Lose it and you lose the match.
+    makeBuilding("Headquarters", 6000, 0, 0, 5),
+    makeBuilding("Barracks", 2500, 300, 30, 4),
+    makeBuilding("Vehicle Factory", 3500, 600, 45, 5),
 };
 
 }  // namespace

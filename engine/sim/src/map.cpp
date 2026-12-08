@@ -48,6 +48,7 @@ Map::Map(const MapDesc& desc) : desc_(desc) {
 void Map::generateCover() {
     const auto cells = static_cast<std::size_t>(desc_.width * desc_.height);
     cover_.assign(cells, 0);
+    occupied_.assign(cells, 0);
     features_.assign(cells, Feature::None);
     const std::uint64_t woodsSeed = desc_.seed * 31 + 77;
     const std::uint64_t scrubSeed = desc_.seed * 17 + 5;
@@ -66,6 +67,10 @@ void Map::generateCover() {
             }
         }
     }
+}
+
+void Map::setOccupied(CellCoord c, bool occ) {
+    if (inBounds(c)) occupied_[static_cast<std::size_t>(index(c))] = occ ? 1 : 0;
 }
 
 void Map::addFeature(CellCoord c, Feature f, std::uint8_t amount) {
@@ -115,7 +120,7 @@ std::uint8_t Map::cost(MoveLayer layer, CellCoord c) const {
     if (!inBounds(c)) return kBlocked;
     auto i = static_cast<std::size_t>(index(c));
     switch (layer) {
-        case MoveLayer::Land: return landCost_[i];
+        case MoveLayer::Land: return occupied_[i] ? kBlocked : landCost_[i];
         case MoveLayer::Naval: return navalCost_[i];
         case MoveLayer::Air: return 10;
     }

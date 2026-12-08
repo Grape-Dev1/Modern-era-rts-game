@@ -1,5 +1,6 @@
 add_executable(rts_game
     src/game.cpp
+    src/hud.cpp
     src/main.cpp
 )
 target_link_libraries(rts_game PRIVATE rts::sim rts::render rts::assets rts::platform SDL3::SDL3)

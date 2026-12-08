@@ -1,6 +1,6 @@
 // Modern Era RTS prototype client.
 //
-//   rts_game [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
+//   rts_game [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
 //            [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
 //            [--shaders DIR] [--assets DIR] [--no-models]
 //            [--warmup TICKS]   simulate this many ticks before the first frame (for screenshots)
@@ -36,6 +36,7 @@ int main(int argc, char** argv) {
         else if (is("--shaders")) opt.shaderDir = value();
         else if (is("--assets")) opt.assetDir = value();
         else if (is("--no-models")) opt.useModels = false;
+        else if (is("--battle")) opt.battle = true;
         else if (is("--warmup")) opt.warmupTicks = static_cast<std::uint32_t>(std::strtoul(value(), nullptr, 10));
         else if (is("--zoom")) opt.cameraHeight = std::strtof(value(), nullptr);
         else if (is("--look")) {
@@ -45,7 +46,7 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr,
-                         "usage: %s [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
+                         "usage: %s [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
                          "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]\n",
                          argv[0]);
             return 2;
