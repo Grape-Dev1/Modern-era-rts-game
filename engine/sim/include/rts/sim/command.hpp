@@ -18,6 +18,8 @@ enum class CommandType : std::uint8_t {
     AttackMove = 3,    // move, but stop to fight anything met on the way
     Attack = 4,        // chase and destroy `targetUnit`
     AttackGround = 5,  // fire at `target` (artillery barrages)
+    SetAutonomy = 6,   // `param` = Autonomy for all of the player's units
+    SetStance = 7,     // `param` = Stance for `units`
 };
 
 struct Command {
@@ -26,6 +28,7 @@ struct Command {
     CommandType type = CommandType::Move;
     FVec2 target;
     std::uint32_t targetUnit = 0xFFFFFFFFu;  // entity id for Attack
+    std::uint8_t param = 0;                  // SetAutonomy / SetStance value
     std::vector<std::uint32_t> units;  // entity ids
 
     bool operator==(const Command&) const = default;

@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
     ReplayRecorder recorder(config, scenario);
 
     std::uint64_t shots = 0, hits = 0, deaths = 0;
+    std::uint64_t behaviorTicks[6] = {};  // soldier-ticks spent in each Behavior
     auto start = std::chrono::steady_clock::now();
     for (std::uint32_t t = 0; t < ticks; ++t) {
         for (auto& c : orders.generate(world)) {
@@ -75,6 +76,7 @@ int main(int argc, char** argv) {
             if (ev.type == SimEvent::Type::Impact && ev.hit) ++hits;
             if (ev.type == SimEvent::Type::Death) ++deaths;
         }
+        for (auto e : world.registry().view<const Soldier>()) ++behaviorTicks[static_cast<std::size_t>(world.registry().get<const Soldier>(e).behavior) % 6];
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
@@ -83,6 +85,11 @@ int main(int argc, char** argv) {
     std::uint32_t alive[2] = {0, 0};
     for (auto e : world.registry().view<const Owner, const Health>()) ++alive[world.registry().get<const Owner>(e).team % 2];
     RTS_INFO("combat: {} shots, {} direct hits, {} units destroyed; survivors {} vs {}", shots, hits, deaths, alive[0], alive[1]);
+    std::uint64_t soldierTicks = 0;
+    for (auto n : behaviorTicks) soldierTicks += n;
+    auto pct = [&](std::size_t i) { return soldierTicks ? 100.0 * static_cast<double>(behaviorTicks[i]) / static_cast<double>(soldierTicks) : 0.0; };
+    RTS_INFO("soldier time: orders {:.1f}%, to cover {:.1f}%, in cover {:.1f}%, prone {:.1f}%, retreat {:.1f}%, waiting {:.1f}%", pct(0),
+             pct(1), pct(2), pct(3), pct(4), pct(5));
     if (!recordPath.empty()) {
         if (!recorder.replay().save(recordPath)) {
             RTS_ERROR("could not write {}", recordPath);

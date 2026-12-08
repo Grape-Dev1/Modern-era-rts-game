@@ -99,4 +99,39 @@ struct Projectile {
     std::uint8_t weapon = 0;
 };
 
+// How much a player's units may decide for themselves (the "Unit Autonomy" setting).
+enum class Autonomy : std::uint8_t {
+    Off = 0,      // units do exactly what they are told
+    Limited = 1,  // units take cover and go prone under fire, but never leave their orders
+    Full = 2,     // units also retreat when broken and wait for backup before pushing on (default)
+};
+
+// Per-unit stance, on top of the player's autonomy setting.
+enum class Stance : std::uint8_t {
+    Normal = 0,
+    Aggressive = 1,    // never retreats or waits for backup
+    HoldPosition = 2,  // never moves on its own; may still go prone
+};
+
+// What a soldier has decided to do right now.
+enum class Behavior : std::uint8_t {
+    FollowOrders = 0,
+    TakeCover = 1,      // dashing to a nearby spot with better cover
+    InCover = 2,        // at the cover spot, fighting from it
+    Prone = 3,          // pinned down on open ground
+    Retreat = 4,        // morale broke: falling back away from the threat
+    WaitForBackup = 5,  // alone against too many: holding until friends catch up
+};
+
+// The infantry brain: state for the utility AI in soldierAiSystem. Values are 0..100.
+struct Soldier {
+    Fixed suppression;        // rises when shots land close, decays quickly
+    Fixed morale = 100_fx;    // falls with wounds, near misses and friends dying; recovers slowly
+    Behavior behavior = Behavior::FollowOrders;
+    Stance stance = Stance::Normal;
+    FVec2 spot;               // cover spot or retreat point
+    std::uint16_t behaviorTicks = 0;  // ticks spent in the current behavior
+    std::uint16_t thinkIn = 0;        // ticks until the next decision
+};
+
 }  // namespace rts::sim

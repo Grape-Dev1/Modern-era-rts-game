@@ -20,6 +20,23 @@ Damage depends on weapon type against armour: rifles cannot scratch a tank, rock
 can, and artillery hurts everything in the blast. Units fire only at what their side can see.
 All stats live in `engine/sim/src/units.cpp`.
 
+### Soldier AI
+
+Soldiers decide for themselves, in the moment (`engine/sim/src/soldier_ai.cpp`). Each one tracks
+suppression (shots landing close) and morale (wounds, near misses, friends dying), looks at the
+enemies it can see, the friends around it and the cover nearby, and a few times per second picks
+the best of: follow orders, dash to cover, fight from cover, go prone, retreat, or wait for backup.
+
+- **Cover:** woods (70), scrub and rocks (45), shell craters (35) and burnt-out wrecks (60). Cover
+  makes a soldier harder to hit and shields it from blasts; lying prone halves that again.
+- **Unit Autonomy** (per player, `Z`): **Full** (default) allows everything; **Limited** allows cover
+  and prone but never drops a move order unless pinned; **Off** means units only follow orders.
+- **Stances** (per unit): Aggressive never retreats or waits; Hold Position never moves on its own.
+- Coloured square next to a soldier's health bar: blue = in cover, yellow = pinned/prone,
+  magenta = retreating, white = waiting for backup.
+- The same code runs for the computer's soldiers; their autonomy and reaction speed come from the
+  difficulty (`World::setSoldierProfile`).
+
 ## Building on Windows
 
 You need:
@@ -54,6 +71,8 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | Ctrl + right click | Attack-move: move, but stop to fight anything on the way |
 | Alt + right click | Artillery barrage on that spot (self-propelled guns only) |
 | S | Stop |
+| Z | Cycle Unit Autonomy: Full, Limited, Off (shown in the title bar) |
+| G / H / N | Stance for the selected soldiers: Aggressive, Hold Position, Normal |
 | Esc | Clear the selection |
 | W A X D, arrow keys, screen edges | Pan |
 | Mouse wheel | Zoom (limited: no close-ups) |

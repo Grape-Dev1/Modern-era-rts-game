@@ -25,6 +25,9 @@ struct MapDesc {
     Fixed seaLevel = 0_fx;
 };
 
+// What stands on a cell, for cover and for drawing it.
+enum class Feature : std::uint8_t { None = 0, Scrub = 1, Woods = 2, Crater = 3, Wreck = 4 };
+
 class Map {
 public:
     // Cost value for a cell that cannot be entered.
@@ -57,14 +60,26 @@ public:
 
     const std::vector<Fixed>& vertexHeights() const { return heights_; }
 
+    // Cover on a cell, 0 (open ground) to 100 (solid). Soldiers seek it; it makes them harder
+    // to hit and shields them from blasts.
+    std::uint8_t cover(CellCoord c) const { return inBounds(c) ? cover_[static_cast<std::size_t>(index(c))] : 0; }
+    Feature feature(CellCoord c) const { return inBounds(c) ? features_[static_cast<std::size_t>(index(c))] : Feature::None; }
+    // Battle damage creates new cover: shell craters and burnt-out wrecks. Never lowers cover.
+    void addFeature(CellCoord c, Feature f, std::uint8_t cover);
+    const std::vector<std::uint8_t>& coverGrid() const { return cover_; }
+    const std::vector<Feature>& features() const { return features_; }
+
 private:
     void generateHeights();
     void computeCosts();
+    void generateCover();
 
     MapDesc desc_;
     std::vector<Fixed> heights_;            // (width + 1) * (height + 1)
     std::vector<std::uint8_t> landCost_;    // width * height
     std::vector<std::uint8_t> navalCost_;   // width * height
+    std::vector<std::uint8_t> cover_;       // width * height
+    std::vector<Feature> features_;         // width * height
 };
 
 }  // namespace rts::sim

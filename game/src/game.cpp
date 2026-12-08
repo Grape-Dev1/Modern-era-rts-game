@@ -60,6 +60,15 @@ const char* modelFile(std::uint16_t kind) {
     }
 }
 
+const char* autonomyName(sim::Autonomy a) {
+    switch (a) {
+        case sim::Autonomy::Off: return "Off";
+        case sim::Autonomy::Limited: return "Limited";
+        case sim::Autonomy::Full: return "Full";
+    }
+    return "?";
+}
+
 // Effect colours: alpha 2 makes the renderer draw the box self-lit.
 constexpr glm::vec4 kTracerColor{1.0f, 0.85f, 0.45f, 2.0f};
 constexpr glm::vec4 kShellColor{1.0f, 0.6f, 0.25f, 2.0f};
@@ -378,6 +387,74 @@ void Game::buildEffects(float alpha) {
     }
 }
 
+void Game::buildTerrainFeatures() {
+    // Trees, scrub and shell craters: drawn as simple boxes around the camera for now.
+    const sim::Map& map = world_->map();
+    float radius = std::clamp(camera_.height * 2.2f, 220.0f, 700.0f);
+    float cs = map.cellSize().toFloat();
+    auto c0x = static_cast<std::int32_t>((camera_.focus.x - radius) / cs), c1x = static_cast<std::int32_t>((camera_.focus.x + radius) / cs);
+    auto c0y = static_cast<std::int32_t>((camera_.focus.y - radius) / cs), c1y = static_cast<std::int32_t>((camera_.focus.y + radius) / cs);
+    c0x = std::max(c0x, 0);
+    c0y = std::max(c0y, 0);
+    c1x = std::min(c1x, map.width() - 1);
+    c1y = std::min(c1y, map.height() - 1);
+    const auto& features = map.features();
+    std::size_t budget = 9000;
+    for (std::int32_t y = c0y; y <= c1y && budget > 0; ++y) {
+        for (std::int32_t x = c0x; x <= c1x && budget > 0; ++x) {
+            sim::Feature f = features[static_cast<std::size_t>(y * map.width() + x)];
+            if (f == sim::Feature::None || f == sim::Feature::Wreck) continue;
+            if (world_->fog().at(kLocalPlayer, {x, y}) == sim::Visibility::Unexplored) continue;
+            // Stable per-cell jitter so trees don't sit on a grid.
+            auto h = static_cast<std::uint32_t>(x * 73856093) ^ static_cast<std::uint32_t>(y * 19349663);
+            float jx = static_cast<float>(h & 0xFF) / 255.0f - 0.5f, jz = static_cast<float>((h >> 8) & 0xFF) / 255.0f - 0.5f;
+            float r = static_cast<float>((h >> 16) & 0xFF) / 255.0f;
+            float px = (static_cast<float>(x) + 0.5f + jx * 0.6f) * cs, pz = (static_cast<float>(y) + 0.5f + jz * 0.6f) * cs;
+            float py = terrainHeight(px, pz);
+            switch (f) {
+                case sim::Feature::Woods: {
+                    float hgt = 7.0f + r * 5.0f;
+                    instances_.push_back({glm::vec4(px, py, pz, r * 6.28f), glm::vec4(0.4f, hgt * 0.45f, 0.4f, 0.0f), {0.22f, 0.16f, 0.1f, 1.0f}});
+                    instances_.push_back({glm::vec4(px, py + hgt * 0.35f, pz, r * 6.28f), glm::vec4(3.2f + r, hgt * 0.65f, 3.2f + r, 0.0f),
+                                          {0.08f + r * 0.04f, 0.16f + r * 0.05f, 0.06f, 1.0f}});
+                    budget -= 2;
+                    break;
+                }
+                case sim::Feature::Scrub:
+                    instances_.push_back({glm::vec4(px, py, pz, r * 6.28f), glm::vec4(1.8f + r, 0.8f + r * 0.4f, 1.6f, 0.0f), {0.2f, 0.22f, 0.13f, 1.0f}});
+                    --budget;
+                    break;
+                case sim::Feature::Crater:
+                    instances_.push_back({glm::vec4(px, py - 0.25f, pz, r * 6.28f), glm::vec4(3.4f, 0.32f, 3.4f, 0.0f), {0.1f, 0.085f, 0.07f, 1.0f}});
+                    --budget;
+                    break;
+                default: break;
+            }
+        }
+    }
+}
+
+void Game::setAutonomy(sim::Autonomy a) {
+    if (playback_) return;
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::SetAutonomy;
+    c.param = static_cast<std::uint8_t>(a);
+    submit(std::move(c));
+}
+
+void Game::setStance(sim::Stance st) {
+    if (playback_ || selection_.empty()) return;
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::SetStance;
+    c.param = static_cast<std::uint8_t>(st);
+    c.units = selection_;
+    submit(std::move(c));
+}
+
 void Game::buildHealthBars() {
     auto& reg = world_->registry();
     const sim::Map& map = world_->map();
@@ -386,7 +463,9 @@ void Game::buildHealthBars() {
     for (auto e : view) {
         const auto& hp = view.get<const sim::Health>(e);
         bool selected = selectedSet_.count(sim::World::idOf(e)) != 0;
-        if (hp.hp >= hp.maxHp && !selected) continue;
+        const auto* soldier = reg.try_get<sim::Soldier>(e);
+        bool acting = soldier && soldier->behavior != sim::Behavior::FollowOrders;
+        if (hp.hp >= hp.maxHp && !selected && !acting) continue;
         const auto& tr = view.get<const sim::Transform>(e);
         sim::TeamId team = view.get<const sim::Owner>(e).team;
         if (team != kLocalPlayer && !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
@@ -402,6 +481,19 @@ void Game::buildHealthBars() {
         glm::vec4 fill = team == kLocalPlayer ? glm::vec4{0.3f + 0.7f * (1.0f - frac), 0.9f * frac + 0.1f, 0.2f, 0.95f}
                                               : glm::vec4{0.95f, 0.25f, 0.2f, 0.95f};
         overlay_.push_back({lo, {lo.x + w * frac, hi.y}, fill});
+        // Soldier state at a glance: a small square left of the bar.
+        if (const auto* so = reg.try_get<sim::Soldier>(e); so && team == kLocalPlayer) {
+            glm::vec4 icon{0.0f};
+            switch (so->behavior) {
+                case sim::Behavior::TakeCover:
+                case sim::Behavior::InCover: icon = {0.35f, 0.65f, 1.0f, 1.0f}; break;     // blue: in cover
+                case sim::Behavior::Prone: icon = {1.0f, 0.85f, 0.2f, 1.0f}; break;        // yellow: pinned
+                case sim::Behavior::Retreat: icon = {1.0f, 0.3f, 0.9f, 1.0f}; break;       // magenta: retreating
+                case sim::Behavior::WaitForBackup: icon = {1.0f, 1.0f, 1.0f, 1.0f}; break; // white: waiting
+                default: break;
+            }
+            if (icon.a > 0.0f) overlay_.push_back({{lo.x - 7.0f, lo.y - 1.0f}, {lo.x - 2.0f, hi.y + 1.0f}, icon});
+        }
     }
 }
 
@@ -470,6 +562,14 @@ void Game::handleInput(float dt) {
     if (input_.pressed(SDL_SCANCODE_F12)) renderer_->requestScreenshot("screenshot.ppm");
     if (input_.pressed(SDL_SCANCODE_M)) showModels_ = !showModels_;  // compare models with M1 boxes
     if (input_.pressed(SDL_SCANCODE_S) && !input_.down(SDL_SCANCODE_LCTRL)) issueStop();
+    // Unit Autonomy (Z cycles Full -> Limited -> Off) and per-unit stances.
+    if (input_.pressed(SDL_SCANCODE_Z)) {
+        auto a = static_cast<std::uint8_t>(world_->autonomy(kLocalPlayer));
+        setAutonomy(static_cast<sim::Autonomy>(a == 0 ? 2 : a - 1));
+    }
+    if (input_.pressed(SDL_SCANCODE_G)) setStance(sim::Stance::Aggressive);
+    if (input_.pressed(SDL_SCANCODE_H)) setStance(sim::Stance::HoldPosition);
+    if (input_.pressed(SDL_SCANCODE_N)) setStance(sim::Stance::Normal);
 
     // Pan speed grows with height so it feels the same at every zoom level.
     float speed = camera_.height * 1.2f * dt;
@@ -529,11 +629,15 @@ void Game::buildFrame(float alpha) {
         std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
         float sel = selectedSet_.count(sim::World::idOf(e)) ? 1.0f : 0.0f;
         glm::vec4 posYaw(x, terrainHeight(x, z), z, yaw);
+        // Prone soldiers are drawn flattened until skinned animation lands.
+        const auto* soldier = reg.try_get<sim::Soldier>(e);
+        float squash = soldier && soldier->behavior == sim::Behavior::Prone ? 0.3f : 1.0f;
         if (showModels_ && kind < kUnitKinds && unitModels_[kind]) {
             float s = modelScale(kind);
-            modelInstances_[kind].push_back({posYaw, glm::vec4(s, s, s, sel), teamColor(team)});
+            modelInstances_[kind].push_back({posYaw, glm::vec4(s * (2.0f - squash) * 0.9f, s * squash, s * (2.0f - squash) * 0.9f, sel), teamColor(team)});
         } else {
-            instances_.push_back({posYaw, glm::vec4(unitSize(kind), sel), unitColor(team, kind)});
+            glm::vec3 size = unitSize(kind) * glm::vec3(1.0f, squash, 1.0f);
+            instances_.push_back({posYaw, glm::vec4(size, sel), unitColor(team, kind)});
         }
     }
 
@@ -541,6 +645,7 @@ void Game::buildFrame(float alpha) {
         if (unitModels_[kind] && !modelInstances_[kind].empty()) modelDraws_.push_back({*unitModels_[kind], modelInstances_[kind]});
     }
 
+    buildTerrainFeatures();
     buildEffects(alpha);
     buildHealthBars();
 
@@ -573,8 +678,9 @@ void Game::updateTitle(float dt) {
     framesThisSecond_ = 0;
     titleTimer_ = 0;
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "Modern Era RTS | %.0f fps | tick %u%s | army %u vs %u | %zu selected | checksum %016llx%s", fps_,
-                  world_->tick(), paused_ ? " (paused)" : "", armyCount_[0], armyCount_[1], selection_.size(), static_cast<unsigned long long>(world_->lastChecksum()),
+    std::snprintf(buf, sizeof(buf), "Modern Era RTS | %.0f fps | tick %u%s | army %u vs %u | autonomy %s | %zu selected | checksum %016llx%s", fps_,
+                  world_->tick(), paused_ ? " (paused)" : "", armyCount_[0], armyCount_[1], autonomyName(world_->autonomy(kLocalPlayer)),
+                  selection_.size(), static_cast<unsigned long long>(world_->lastChecksum()),
                   playback_ ? " | replay" : "");
     window_.setTitle(buf);
 }

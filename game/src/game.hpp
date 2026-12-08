@@ -59,6 +59,9 @@ private:
     void collectEvents();
     void buildEffects(float alpha);
     void buildHealthBars();
+    void buildTerrainFeatures();
+    void setAutonomy(sim::Autonomy a);
+    void setStance(sim::Stance st);
     void submit(sim::Command command);
     std::optional<glm::vec3> pickGround(glm::vec2 pixel) const;
     float terrainHeight(float x, float z) const;

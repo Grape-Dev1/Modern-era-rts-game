@@ -6,6 +6,7 @@ add_library(rts_sim
     src/map.cpp
     src/replay.cpp
     src/scenario.cpp
+    src/soldier_ai.cpp
     src/units.cpp
     src/world.cpp
 )

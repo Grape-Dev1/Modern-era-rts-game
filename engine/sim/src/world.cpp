@@ -19,7 +19,15 @@ World::World(const WorldConfig& config)
     : config_(config),
       map_(config.map),
       fog_(config.map.width, config.map.height, config.teams),
-      rng_(config.seed) {}
+      rng_(config.seed) {
+    autonomy_.fill(Autonomy::Full);
+    thinkTicks_.fill(10);
+}
+
+void World::setSoldierProfile(TeamId team, Autonomy autonomy, std::uint8_t thinkTicks) {
+    autonomy_[team % kMaxTeams] = autonomy;
+    thinkTicks_[team % kMaxTeams] = std::max<std::uint8_t>(thinkTicks, 1);
+}
 
 entt::entity World::spawnUnit(const UnitSpawn& s) {
     const UnitDef& def = unitDef(s.kind);
@@ -35,6 +43,11 @@ entt::entity World::spawnUnit(const UnitSpawn& s) {
     registry_.emplace<UnitKind>(e, UnitKind{s.kind});
     registry_.emplace<Health>(e, Health{def.maxHp, def.maxHp});
     if (def.weaponCount > 0) registry_.emplace<Combat>(e);
+    if (def.infantry) {
+        Soldier soldier;
+        soldier.thinkIn = static_cast<std::uint16_t>(1 + idOf(e) % 10);  // spread decisions over ticks
+        registry_.emplace<Soldier>(e, soldier);
+    }
     return e;
 }
 
@@ -50,6 +63,7 @@ void World::step() {
     buildCombatGrid();
     targetingSystem();
     attackOrderSystem();
+    soldierAiSystem();
     movementSystem();
     weaponSystem();
     projectileSystem();
@@ -73,6 +87,8 @@ void World::executeCommands() {
             case CommandType::Stop: executeStop(c); break;
             case CommandType::Attack: executeAttack(c); break;
             case CommandType::AttackGround: executeAttackGround(c); break;
+            case CommandType::SetAutonomy: executeSetAutonomy(c); break;
+            case CommandType::SetStance: executeSetStance(c); break;
         }
     }
 }
@@ -130,6 +146,18 @@ void World::executeAttackGround(const Command& c) {
         registry_.remove<MoveOrder>(e);
         registry_.remove<AttackMove>(e);
         registry_.emplace_or_replace<AttackOrder>(e, AttackOrder{kNoEntity, spot, true, 0});
+    }
+}
+
+void World::executeSetAutonomy(const Command& c) {
+    if (c.param > static_cast<std::uint8_t>(Autonomy::Full) || c.player >= kMaxTeams) return;
+    autonomy_[c.player] = static_cast<Autonomy>(c.param);
+}
+
+void World::executeSetStance(const Command& c) {
+    if (c.param > static_cast<std::uint8_t>(Stance::HoldPosition)) return;
+    for (entt::entity e : ownedUnits(c)) {
+        if (auto* soldier = registry_.try_get<Soldier>(e)) soldier->stance = static_cast<Stance>(c.param);
     }
 }
 
@@ -225,7 +253,25 @@ void World::movementSystem() {
         if (const auto* combat = registry_.try_get<Combat>(e)) {
             holdForCombat = combat->engaged && (combat->mustStop || registry_.all_of<AttackMove>(e));
         }
+        Fixed speedScale = 1_fx;
+        const auto* soldier = registry_.try_get<Soldier>(e);
+        if (soldier) {
+            switch (soldier->behavior) {
+                case Behavior::Prone:
+                case Behavior::InCover:
+                case Behavior::WaitForBackup: holdForCombat = true; break;
+                case Behavior::Retreat: speedScale = 1.25_fx; holdForCombat = false; break;
+                default: break;
+            }
+        }
         auto* mo = holdForCombat ? nullptr : registry_.try_get<MoveOrder>(e);
+        if (soldier && soldier->behavior == Behavior::TakeCover) {
+            // Dash straight to the chosen cover; the player's order waits until the soldier leaves it.
+            mo = nullptr;
+            FVec2 to = soldier->spot - tr.pos;
+            Fixed dist = to.length();
+            if (dist > 0.3_fx) desired = to / dist * min(mob.maxSpeed * 1.25_fx, dist * 3);
+        }
         if (mo) {
             FVec2 toSlot = mo->slot - tr.pos;
             Fixed dist = toSlot.length();
@@ -244,7 +290,7 @@ void World::movementSystem() {
                     FVec2 dir{};
                     if (!nearGoal && mo->field) dir = mo->field->direction(map_.cellOf(tr.pos));
                     if (dir.lengthSq() == 0_fx) dir = toSlot / dist;
-                    Fixed speed = min(mob.maxSpeed, dist * 2);  // slow down on arrival
+                    Fixed speed = min(mob.maxSpeed * speedScale, dist * 2);  // slow down on arrival
                     desired = dir * speed;
                 }
             }
@@ -370,6 +416,18 @@ std::uint64_t World::computeChecksum() const {
             }
         }
     }
+    auto soldiers = registry_.view<const Soldier>();
+    for (auto e : soldiers) {
+        const auto& so = soldiers.get<const Soldier>(e);
+        h.add(idOf(e));
+        h.add(so.suppression.raw());
+        h.add(so.morale.raw());
+        h.add(static_cast<std::uint32_t>(so.behavior) | static_cast<std::uint32_t>(so.stance) << 8 |
+              static_cast<std::uint32_t>(so.behaviorTicks) << 16);
+        h.add(so.spot.x.raw());
+        h.add(so.spot.y.raw());
+    }
+    for (std::uint32_t t = 0; t < kMaxTeams; ++t) h.add(static_cast<std::uint32_t>(autonomy_[t]) | static_cast<std::uint32_t>(thinkTicks_[t]) << 8);
     auto shots = registry_.view<const Projectile>();
     for (auto e : shots) {
         const auto& p = shots.get<const Projectile>(e);

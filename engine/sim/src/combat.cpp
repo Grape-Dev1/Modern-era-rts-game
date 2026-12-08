@@ -23,6 +23,9 @@ constexpr Fixed kMovingFirePenalty = 0.6_fx;
 constexpr Fixed kMovingTargetPenalty = 0.85_fx;
 constexpr Fixed kMissSpread = 4_fx;
 
+// Suppression added to soldiers near an impact, by damage type.
+constexpr Fixed kSuppression[kDamageTypeCount] = {7_fx, 12_fx, 18_fx, 45_fx};
+
 std::int32_t effectiveness(const WeaponDef& w, ArmorClass a) {
     return kDamageTable[static_cast<std::size_t>(w.damageType)][static_cast<std::size_t>(a)];
 }
@@ -188,6 +191,9 @@ void World::weaponSystem() {
         const std::uint16_t kind = view.get<const UnitKind>(e).id;
         const UnitDef& def = unitDef(kind);
         const auto* order = registry_.try_get<AttackOrder>(e);
+        const auto* shooterSoldier = registry_.try_get<Soldier>(e);
+        // Retreating soldiers run instead of shooting.
+        const bool holdFire = shooterSoldier && shooterSoldier->behavior == Behavior::Retreat;
 
         for (std::size_t i = 0; i < def.weaponCount; ++i) {
             auto& cooldown = combat.cooldown[i];
@@ -196,11 +202,12 @@ void World::weaponSystem() {
                 continue;
             }
             const WeaponDef& w = def.weapons[i];
-            if (moving && !w.fireOnMove) continue;
+            if ((moving && !w.fireOnMove) || holdFire) continue;
 
             FVec2 aim;
             std::uint32_t targetId = kNoEntity;
             bool targetMoving = false;
+            Fixed targetProtection = 1_fx;
             if (order && order->groundOnly && w.indirect) {
                 aim = order->ground;
                 Fixed d2 = (aim - tr.pos).lengthSq();
@@ -212,6 +219,7 @@ void World::weaponSystem() {
                 entt::entity t = entityOf(targetId);
                 aim = registry_.get<Transform>(t).pos;
                 if (const auto* v = registry_.try_get<Velocity>(t)) targetMoving = v->v.lengthSq() > 4_fx;
+                targetProtection = protection(t);
             }
 
             Fixed dist = (aim - tr.pos).length();
@@ -236,6 +244,9 @@ void World::weaponSystem() {
                 Fixed chance = lerp(w.accuracy, w.accuracyAtRange, t);
                 if (moving) chance = chance * kMovingFirePenalty;
                 if (targetMoving) chance = chance * kMovingTargetPenalty;
+                chance = chance * targetProtection;
+                // Suppressed soldiers fire wildly: at full suppression only half as well.
+                if (shooterSoldier) chance = chance * (1_fx - shooterSoldier->suppression / 200);
                 p.hits = rng_.unit() < chance;
                 p.target = p.hits ? targetId : kNoEntity;
                 p.to = aim;
@@ -254,6 +265,15 @@ void World::weaponSystem() {
     }
 }
 
+Fixed World::protection(entt::entity e) const {
+    const auto* soldier = registry_.try_get<Soldier>(e);
+    if (!soldier) return 1_fx;
+    // Cover 100 halves the chance to be hit; lying prone halves it again.
+    Fixed p = 1_fx - Fixed::fromInt(map_.cover(map_.cellOf(registry_.get<Transform>(e).pos))) / 200;
+    if (soldier->behavior == Behavior::Prone) p = p / 2;
+    return p;
+}
+
 void World::applyDamage(entt::entity target, std::int32_t damage, DamageType type) {
     if (damage <= 0 || !registry_.valid(target)) return;
     auto* hp = registry_.try_get<Health>(target);
@@ -262,6 +282,10 @@ void World::applyDamage(entt::entity target, std::int32_t damage, DamageType typ
     std::int32_t dealt = scaledDamage(damage, type, unitDef(kind->id).armor);
     if (dealt <= 0) return;
     hp->hp -= dealt;
+    if (auto* soldier = registry_.try_get<Soldier>(target)) {
+        soldier->morale = max(0_fx, soldier->morale - Fixed::fromInt(dealt) * 0.4_fx);
+        soldier->suppression = min(100_fx, soldier->suppression + 20_fx);
+    }
     if (hp->hp <= 0) dead_.push_back(target);
 }
 
@@ -295,12 +319,15 @@ void World::projectileSystem() {
                         if (cand.team == p.team || (p.hits && idOf(cand.e) == p.target)) continue;
                         Fixed d2 = (cand.pos - p.to).lengthSq();
                         if (d2 >= r * r) continue;
-                        Fixed falloff = Fixed::one() - sqrt(d2) / r;
+                        Fixed falloff = (Fixed::one() - sqrt(d2) / r) * protection(cand.e);
                         applyDamage(cand.e, static_cast<std::int32_t>((Fixed::fromInt(w.damage) * falloff).toInt()), w.damageType);
                     }
                 }
             }
         }
+        // Near misses pin soldiers down; heavy shells leave craters that become cover.
+        suppress(p.to, max(5_fx, w.splashRadius * 2), p.team, kSuppression[static_cast<std::size_t>(w.damageType)]);
+        if (w.damageType == DamageType::HighExplosive) map_.addFeature(map_.cellOf(p.to), Feature::Crater, 35);
         events_.push_back({SimEvent::Type::Impact, p.to, p.team, p.shooterKind, p.weapon, p.hits});
     }
     for (entt::entity e : landed) registry_.destroy(e);
@@ -310,6 +337,10 @@ void World::deathSystem() {
     for (entt::entity e : dead_) {
         if (!registry_.valid(e)) continue;
         const auto& tr = registry_.get<Transform>(e);
+        const std::uint16_t kind = registry_.get<UnitKind>(e).id;
+        // Losing a friend shakes the soldiers around; a destroyed vehicle leaves a wreck to hide behind.
+        moraleShock(tr.pos, registry_.get<Owner>(e).team, unitDef(kind).infantry ? 12_fx : 20_fx);
+        if (!unitDef(kind).infantry) map_.addFeature(map_.cellOf(tr.pos), Feature::Wreck, 60);
         events_.push_back({SimEvent::Type::Death, tr.pos, registry_.get<Owner>(e).team, registry_.get<UnitKind>(e).id, 0, false});
         registry_.destroy(e);
     }

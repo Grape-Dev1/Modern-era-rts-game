@@ -42,6 +42,38 @@ Fixed valueNoise(std::int32_t vx, std::int32_t vy, std::int32_t spacing, std::ui
 Map::Map(const MapDesc& desc) : desc_(desc) {
     generateHeights();
     computeCosts();
+    generateCover();
+}
+
+void Map::generateCover() {
+    const auto cells = static_cast<std::size_t>(desc_.width * desc_.height);
+    cover_.assign(cells, 0);
+    features_.assign(cells, Feature::None);
+    const std::uint64_t woodsSeed = desc_.seed * 31 + 77;
+    const std::uint64_t scrubSeed = desc_.seed * 17 + 5;
+    for (std::int32_t y = 0; y < desc_.height; ++y) {
+        for (std::int32_t x = 0; x < desc_.width; ++x) {
+            auto i = static_cast<std::size_t>(y * desc_.width + x);
+            if (landCost_[i] == kBlocked) continue;
+            // Woods grow in patches; scrub, rocks and ditches are scattered everywhere.
+            Fixed woods = valueNoise(x, y, 12, woodsSeed) * 2 + valueNoise(x, y, 4, woodsSeed + 1);
+            if (woods > 2.05_fx) {
+                features_[i] = Feature::Woods;
+                cover_[i] = 70;
+            } else if (hash3(x, y, scrubSeed) % 100 < 5) {
+                features_[i] = Feature::Scrub;
+                cover_[i] = 45;
+            }
+        }
+    }
+}
+
+void Map::addFeature(CellCoord c, Feature f, std::uint8_t amount) {
+    if (!inBounds(c)) return;
+    auto i = static_cast<std::size_t>(index(c));
+    if (landCost_[i] == kBlocked || cover_[i] >= amount) return;
+    cover_[i] = amount;
+    features_[i] = f;
 }
 
 CellCoord Map::cellOf(FVec2 p) const {
