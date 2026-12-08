@@ -2,6 +2,7 @@
 
 // Test scenarios used by the prototype client, the headless runner and the tests.
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -15,6 +16,7 @@ namespace rts::sim {
 enum class ScenarioMode : std::uint8_t {
     Battle = 0,    // two big armies, no bases: soak and determinism tests
     Skirmish = 1,  // headquarters, a few starting units, supply points; destroy the enemy HQ to win
+    AirShow = 2,   // air test: team 0's jets and helicopters attack team 1's armour and anti-air
 };
 
 struct ScenarioDesc {
@@ -23,6 +25,7 @@ struct ScenarioDesc {
     ScenarioMode mode = ScenarioMode::Battle;
     std::uint8_t computerTeams = 0;  // Skirmish: bit per team played by the computer
     AiDifficulty difficulty = AiDifficulty::Normal;
+    std::array<Nation, 2> nations{Nation::Varkov, Nation::Varkov};  // Skirmish: team 0, team 1
 };
 
 // Sets up the match. Deterministic for a given desc.

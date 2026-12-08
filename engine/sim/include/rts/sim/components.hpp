@@ -95,9 +95,29 @@ struct Projectile {
     std::uint16_t totalTicks = 1;
     std::uint32_t target = kNoEntity;  // takes the direct hit when `hits` is true
     bool hits = false;
+    bool air = false;              // aimed at an aircraft in flight: its splash only touches aircraft
     TeamId team = 0;
     std::uint16_t shooterKind = 0;
     std::uint8_t weapon = 0;
+};
+
+// Flight state of a helicopter or jet.
+//
+// Helicopters move with ordinary MoveOrders and only use `landed`. Jets fly themselves: the air
+// system turns the player's orders into a waypoint every tick (strike passes, patrol circles,
+// the way home) and they never hover. A jet that has used its shots flies back to an airfield,
+// lands and rearms before it can go out again.
+struct Aircraft {
+    std::uint8_t ammo = 0;               // shots left this trip (jets with sortieShots > 0)
+    bool landed = false;
+    bool returning = false;              // out of ammunition (or sent home): heading for an airfield
+    bool hasAnchor = false;              // patrolling around `anchor`
+    bool passing = false;                // strike run: flying past the target before turning back
+    FVec2 anchor;
+    FVec2 passPoint;
+    FVec2 waypoint;                      // where a jet steers this tick
+    std::uint32_t home = kNoEntity;      // airfield it belongs to
+    std::uint16_t rearmLeft = 0;         // ticks until rearmed, while landed
 };
 
 // A base building. Under construction until `progress` reaches the kind's buildTicks.
@@ -152,6 +172,26 @@ struct Soldier {
     FVec2 spot;               // cover spot or retreat point
     std::uint16_t behaviorTicks = 0;  // ticks spent in the current behavior
     std::uint16_t thinkIn = 0;        // ticks until the next decision
+};
+
+// Infantry riding in a transport. Passengers leave the world while aboard; they come back as
+// new units when set down (and are lost if the transport is shot down).
+struct Passenger {
+    std::uint16_t kind = 0;
+    std::int32_t hp = 0;
+    Stance stance = Stance::Normal;
+};
+struct Cargo {
+    std::vector<Passenger> aboard;
+};
+// A soldier on the way to board `transport`.
+struct BoardOrder {
+    std::uint32_t transport = kNoEntity;
+    std::uint16_t repathIn = 0;
+};
+// A transport on the way to set its passengers down at `spot`.
+struct UnloadOrder {
+    FVec2 spot;
 };
 
 }  // namespace rts::sim

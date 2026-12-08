@@ -1,11 +1,13 @@
 // Headless simulation runner: soak tests, benchmarks and replay verification.
 //
 //   rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
-//   rts_headless --skirmish [--difficulty easy|normal|hard|brutal] [--map valley|random] [--ticks N] ...
+//   rts_headless --skirmish [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--ticks N] ...
 //   rts_headless --verify FILE
 //
 // --skirmish plays a full match between two computer players and stops when one wins.
+// --airshow plays the small air battle scenario (jets and helicopters against armour and anti-air).
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +29,8 @@ int main(int argc, char** argv) {
     std::uint64_t seed = 1;
     std::string recordPath, verifyPath;
     bool skirmish = false;
+    bool airshow = false;
+    std::array<Nation, 2> nations{Nation::Varkov, Nation::Varkov};
     AiDifficulty difficulty = AiDifficulty::Normal;
     MapPreset preset = MapPreset::IronValley;
 
@@ -38,12 +42,24 @@ int main(int argc, char** argv) {
         else if (arg("--record")) recordPath = argv[++i];
         else if (arg("--verify")) verifyPath = argv[++i];
         else if (std::strcmp(argv[i], "--skirmish") == 0) skirmish = true;
+        else if (std::strcmp(argv[i], "--airshow") == 0) airshow = true;
+        else if (arg("--nations")) {
+            // --nations vantor,varkov: team 0 then team 1
+            std::string v = argv[++i];
+            auto comma = v.find(',');
+            auto parse = [](const std::string& n) { return n == "vantor" ? Nation::Vantor : Nation::Varkov; };
+            nations[0] = parse(v.substr(0, comma));
+            nations[1] = parse(comma == std::string::npos ? v : v.substr(comma + 1));
+        }
         else if (arg("--difficulty")) {
             std::string d = argv[++i];
             difficulty = d == "easy" ? AiDifficulty::Easy : d == "hard" ? AiDifficulty::Hard : d == "brutal" ? AiDifficulty::Brutal : AiDifficulty::Normal;
-        } else if (arg("--map")) preset = std::strcmp(argv[++i], "random") == 0 ? MapPreset::Random : MapPreset::IronValley;
+        } else if (arg("--map")) {
+            const char* m = argv[++i];
+            preset = std::strcmp(m, "random") == 0 ? MapPreset::Random : std::strcmp(m, "harbor") == 0 ? MapPreset::HarborPoint : MapPreset::IronValley;
+        }
         else {
-            std::fprintf(stderr, "usage: %s [--skirmish [--difficulty D] [--map valley|random]] [--ticks N] [--units N] [--seed S] [--record FILE] | --verify FILE\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--skirmish [--difficulty D] [--map valley|harbor|random] [--nations A,B] | --airshow] [--ticks N] [--units N] [--seed S] [--record FILE] | --verify FILE\n", argv[0]);
             return 2;
         }
     }
@@ -72,6 +88,9 @@ int main(int argc, char** argv) {
         scenario.mode = ScenarioMode::Skirmish;
         scenario.computerTeams = 3;  // both sides played by the computer
         scenario.difficulty = difficulty;
+        scenario.nations = nations;
+    } else if (airshow) {
+        scenario.mode = ScenarioMode::AirShow;
     }
     World world(config);
     spawnScenario(world, scenario);
@@ -82,7 +101,7 @@ int main(int argc, char** argv) {
     std::uint64_t behaviorTicks[6] = {};  // soldier-ticks spent in each Behavior
     auto start = std::chrono::steady_clock::now();
     for (std::uint32_t t = 0; t < ticks; ++t) {
-        if (!skirmish) {
+        if (!skirmish && !airshow) {
             for (auto& c : orders.generate(world)) {
                 recorder.recordCommand(c);
                 world.schedule(std::move(c));

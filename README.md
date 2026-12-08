@@ -23,19 +23,26 @@ All stats live in `engine/sim/src/units.cpp`.
 
 ### Playing a match
 
-`rts_game` opens a start menu: pick the map (**Iron Valley** or random hills) and the computer
+`rts_game` opens a start menu: pick the map (**Iron Valley**, **Harbor Point** or random hills) and the computer
 opponent (Easy, Normal, Hard, Brutal), or watch the computer play itself. `F10` brings the menu back.
-From the command line: `rts_game --difficulty hard`, `--map random`, `--watch` (computer vs
+From the command line: `rts_game --difficulty hard`, `--map harbor`, `--map random`, `--watch` (computer vs
 computer), `--no-ai` (sandbox, nobody plays the other side), `--battle` (the old two-army battle).
 
 **Iron Valley** (the test map): two bases on low plateaus in opposite corners, a winding river
 between them with three fords, wooded flanks and two hills. It is point-symmetric, so both
 starts are equal. Supply points sit near each base and at the three fords.
 
+**Harbor Point** (the coastal map): the same two base corners, but the other two corners are open
+sea, each with an island. A strip of harbour runs past each base, so each side can build a Dock
+right next to home and sail out into its own sea. A river crosses the middle from one sea to the
+other (a river mouth at each end); boats can sail up it as far as the fords, which is close enough
+to shell the ford supply points. Point-symmetric like Iron Valley.
+
 **The computer opponent** (`engine/sim/src/ai.cpp`) plays by the same rules: it sees only what its
 units see (it does know where your HQ is), pays for everything and gives ordinary orders. It builds
 a Barracks then a Vehicle Factory, keeps production going with a balanced army, defends its base,
-sends infantry squads to capture supply points, gathers attack waves (supply points first, then
+sends infantry squads to capture supply points, builds a Dock and a few boats where there is a
+coast by its base (they sail to the water nearest the supply points it doesn't hold), gathers attack waves (supply points first, then
 your HQ), and on Normal and up aims its artillery at your biggest visible group.
 
 | Difficulty | Thinks every | First attack | Soldier autonomy | Extra |
@@ -58,8 +65,24 @@ an IFV.
   capture adds 2 per second. Stand soldiers next to a flag to capture it (more soldiers, faster;
   enemies present block it; an enemy point first turns neutral).
 - **Buildings** go up near your base: Barracks (300, trains riflemen and AT soldiers) and Vehicle
-  Factory (600, trains IFVs, tanks and self-propelled guns). Buildings block movement and can be
+  Factory (600, trains IFVs, tanks, self-propelled guns and anti-air), Helipad (500, trains
+  helicopters), Airfield (900, trains jets) and Dock (500, trains boats; it has to stand on the
+  shore, next to deep water). Buildings block movement and can be
   attacked; they start at 10 percent health and grow while under construction.
+- **Nations:** pick yours and the enemy's in the start menu (or `--nation` / `--enemy`). The
+  Varkov Union fields heavy armour, artillery and flak; the Vantor Alliance fields lighter, faster
+  vehicles, missile teams, helicopters, jets and missile boats, and builds a Helipad and Airfield.
+- **Transports:** select infantry and right click your Transport Helicopter to board (8 seats);
+  with the helicopter selected, press T to set them down at the cursor. Passengers are lost if
+  it is shot down.
+- **Aircraft** fly over rivers, forests and buildings. Only anti-air weapons (Mobile AA, Flak
+  Track, fighters, and IFV cannons against helicopters) can hit them in the air. Jets never hover:
+  give them an attack order and they make strike runs, or a move order and they circle there.
+  A Strike Jet carries 2 bombing runs and an Air Superiority Jet 3 missiles; then it flies back
+  to its airfield and rearms for 20 seconds. Jets parked on the airfield can be hit by anything.
+- **Boats** sail on deep water only (rivers between fords, lakes, the sea) and fight the shore:
+  Patrol Boat (fast, cannon and light missiles), Missile Boat (long-range strikes on vehicles and
+  buildings, needs someone to spot) and Gunboat (sturdy, 76 mm gun).
 - **Production:** select a building and click a unit in the bottom panel (up to 5 queued). Right
   click the ground with a building selected to set its rally point. New units attack-move there.
 - **Victory:** destroy the enemy Headquarters.
@@ -117,7 +140,8 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 | S | Stop |
 | Z | Cycle Unit Autonomy: Full, Limited, Off (also clickable in the top bar) |
 | G / H / N | Stance for the selected soldiers: Aggressive, Hold Position, Normal |
-| B / V | Place a Barracks / Vehicle Factory (left click to place, Shift to place more, right click to cancel) |
+| T | Unload the selected transports at the cursor |
+| B / V / K / J / Y | Place a Barracks / Vehicle Factory / Helipad / Airfield / Dock (left click to place, Shift to place more, right click to cancel) |
 | Backspace | Cancel the last unit queued at the selected building (refunded) |
 | Esc | Clear the selection |
 | W A X D, arrow keys, screen edges | Pan |
@@ -131,15 +155,16 @@ On Linux, use the `linux-release` preset. It needs the X11 development packages 
 ## Command line
 
 ```
-rts_game [--battle] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
+rts_game [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
          [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
          [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]
 
 rts_headless [--ticks N] [--units N] [--seed S] [--record FILE]
-rts_headless --skirmish [--difficulty D] [--map valley|random] [--ticks N] [--seed S] [--record FILE]
+rts_headless --skirmish [--difficulty D] [--map valley|harbor|random] [--ticks N] [--seed S] [--record FILE]
 rts_headless --verify FILE
 ```
 
+- `--airshow` plays a small air battle: your jets and helicopters attack armour and anti-air.
 - `--battle` plays the big two-army battle instead of a skirmish; `--units` sets its units per side
   (default 500, so 1,000 in total).
 - `--demo` has both sides receive random orders (mostly attack-moves, so they fight).

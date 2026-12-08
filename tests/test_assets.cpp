@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,13 @@
 using namespace rts::assets;
 
 namespace {
+
+// The assets folder: the source tree this was built from, or ./assets for a downloaded build
+// run from its own folder (where the build machine's path does not exist).
+std::string assetDir() {
+    if (std::filesystem::exists(RTS_ASSET_DIR)) return RTS_ASSET_DIR;
+    return "assets";
+}
 
 std::span<const std::uint8_t> bytes(const std::string& s) {
     return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()};
@@ -68,7 +76,7 @@ TEST_CASE("glTF loader rejects bad input") {
 TEST_CASE("placeholder unit models load with textures and attachment points") {
     for (const char* name : {"mbt_heavy", "ifv", "rifleman", "at_soldier", "spg"}) {
         CAPTURE(name);
-        LoadResult r = loadGltf(std::string(RTS_ASSET_DIR) + "/models/varkov/" + name + ".glb");
+        LoadResult r = loadGltf(assetDir() + "/models/varkov/" + name + ".glb");
         REQUIRE_MESSAGE(r.model.has_value(), r.error);
         const ModelData& m = *r.model;
         CHECK(m.triangleCount() > 100);

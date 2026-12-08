@@ -80,6 +80,8 @@ jobs:
           BIN=build/${{ matrix.preset }}/bin
           "$BIN/rts_headless" --skirmish --difficulty hard --seed 23 --ticks 36000 --record skirmish-${{ runner.os }}.rtsreplay
           "$BIN/rts_headless" --verify skirmish-${{ runner.os }}.rtsreplay
+          "$BIN/rts_headless" --skirmish --map harbor --nations varkov,vantor --difficulty hard --seed 23 --ticks 36000 --record harbor-${{ runner.os }}.rtsreplay
+          "$BIN/rts_headless" --verify harbor-${{ runner.os }}.rtsreplay
 
       - uses: actions/upload-artifact@v4
         with:
@@ -87,6 +89,7 @@ jobs:
           path: |
             soak-${{ runner.os }}.rtsreplay
             skirmish-${{ runner.os }}.rtsreplay
+            harbor-${{ runner.os }}.rtsreplay
 
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
@@ -108,3 +111,4 @@ jobs:
         run: |
           cmp replay-Windows/soak-Windows.rtsreplay replay-Linux/soak-Linux.rtsreplay
           cmp replay-Windows/skirmish-Windows.rtsreplay replay-Linux/skirmish-Linux.rtsreplay
+          cmp replay-Windows/harbor-Windows.rtsreplay replay-Linux/harbor-Linux.rtsreplay

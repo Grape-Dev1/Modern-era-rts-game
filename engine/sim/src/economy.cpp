@@ -48,10 +48,20 @@ bool World::canPlaceBuilding(TeamId team, std::uint16_t kind, FVec2 rawCentre) c
         for (std::int32_t x = 0; x < n; ++x)
             if (!map_.buildable({o.x + x, o.y + y})) return false;
 
+    // A dock reaches the water: navigable cells within a few cells of its edge.
+    if (def.shore) {
+        bool water = false;
+        for (std::int32_t y = -kShoreReach; y < n + kShoreReach && !water; ++y)
+            for (std::int32_t x = -kShoreReach; x < n + kShoreReach && !water; ++x)
+                water = map_.passable(MoveLayer::Naval, CellCoord{o.x + x, o.y + y});
+        if (!water) return false;
+    }
+
     // No units standing on the spot.
     const Fixed half = map_.cellSize() * n / 2 + 1_fx;
     auto units = registry_.view<const Transform, const Mobility>();
     for (auto e : units) {
+        if (units.get<const Mobility>(e).layer == MoveLayer::Air && airborne(e)) continue;  // flying overhead
         FVec2 d = units.get<const Transform>(e).pos - centre;
         if (abs(d.x) < half && abs(d.y) < half) return false;
     }
@@ -83,6 +93,11 @@ entt::entity World::spawnBuilding(TeamId team, std::uint16_t kind, FVec2 rawCent
     b.complete = complete;
     b.progress = complete ? def.buildTicks : 0;
     b.rally = map_.clampToMap(centre + facing * (map_.cellSize() * def.footprint / 2 + 14_fx));
+    if (def.shore) {
+        // Boats gather on the water in front of the dock.
+        CellCoord wet = nearestPassable(map_, MoveLayer::Naval, map_.cellOf(centre), def.footprint + kShoreReach + 2);
+        if (map_.passable(MoveLayer::Naval, wet)) b.rally = map_.cellCenter(wet);
+    }
     registry_.emplace<Building>(e, std::move(b));
     setFootprint(centre, def.footprint, true);
     return e;
@@ -113,7 +128,7 @@ void World::executeBuild(const Command& c) {
     if (c.player >= kMaxTeams || c.param >= kUnitKindCount || c.param == kHeadquarters) return;
     const UnitDef& def = unitDef(c.param);
     PlayerState& ps = players_[c.player];
-    if (!def.building || ps.defeated || ps.supply < def.cost * 100) return;
+    if (!def.building || ps.defeated || ps.supply < def.cost * 100 || !fieldedBy(c.param, ps.nation)) return;
     if (!canPlaceBuilding(c.player, c.param, c.target)) return;
     ps.supply -= def.cost * 100;
     spawnBuilding(c.player, c.param, c.target, false);
@@ -123,7 +138,7 @@ void World::executeTrain(const Command& c) {
     if (c.player >= kMaxTeams || c.param >= kUnitKindCount) return;
     const UnitDef& def = unitDef(c.param);
     PlayerState& ps = players_[c.player];
-    if (def.building || def.producedBy == kNoKind || ps.supply < def.cost * 100) return;
+    if (def.building || def.producedBy == kNoKind || ps.supply < def.cost * 100 || !fieldedBy(c.param, ps.nation)) return;
     // The selected building with the shortest queue takes the order.
     entt::entity best = entt::null;
     std::size_t bestLen = kMaxQueue;
@@ -180,6 +195,7 @@ void World::productionSystem() {
         std::uint16_t kind;
         FVec2 at;
         FVec2 rally;
+        entt::entity from;
     };
     std::vector<Spawn> spawns;
     auto view = registry_.view<Building, const Transform, const Owner, const UnitKind>();
@@ -195,8 +211,13 @@ void World::productionSystem() {
         FVec2 dir = (b.rally - centre).normalized();
         if (dir.lengthSq() == 0_fx) dir = {0_fx, 1_fx};
         FVec2 door = map_.clampToMap(centre + dir * (map_.cellSize() * n / 2 + 4_fx));
-        door = map_.cellCenter(nearestPassable(map_, MoveLayer::Land, map_.cellOf(door)));
-        spawns.push_back({view.get<const Owner>(e).team, b.queue.front(), door, b.rally});
+        if (unit.layer == MoveLayer::Naval) {
+            door = map_.cellCenter(nearestPassable(map_, MoveLayer::Naval, map_.cellOf(centre), n + kShoreReach + 2));
+        } else {
+            door = map_.cellCenter(nearestPassable(map_, MoveLayer::Land, map_.cellOf(door)));
+        }
+        if (unit.air == AirRole::Jet) door = centre;  // jets roll out onto their own runway
+        spawns.push_back({view.get<const Owner>(e).team, b.queue.front(), door, b.rally, e});
         b.queue.erase(b.queue.begin());
     }
     for (const Spawn& s : spawns) {
@@ -206,6 +227,13 @@ void World::productionSystem() {
         us.pos = s.at;
         us.facing = s.rally - s.at;
         entt::entity u = spawnUnit(us);
+        if (unitDef(s.kind).air == AirRole::Jet) {
+            // A new jet waits on its airfield, armed, until it is given a job.
+            auto& ac = registry_.get<Aircraft>(u);
+            ac.landed = true;
+            ac.home = idOf(s.from);
+            continue;
+        }
         orderMove({u}, s.rally, true);
     }
 }

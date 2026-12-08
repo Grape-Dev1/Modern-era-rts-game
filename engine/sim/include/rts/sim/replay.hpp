@@ -15,7 +15,7 @@
 namespace rts::sim {
 
 struct Replay {
-    static constexpr std::uint32_t kVersion = 5;  // 2: combat commands, 3: autonomy and stance, 4: bases and skirmish mode, 5: maps and computer players
+    static constexpr std::uint32_t kVersion = 6;  // 2: combat commands, 3: autonomy and stance, 4: bases and skirmish mode, 5: maps and computer players, 6: aircraft
 
     WorldConfig world{};
     ScenarioDesc scenario{};

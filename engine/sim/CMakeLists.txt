@@ -1,5 +1,7 @@
 add_library(rts_sim
     src/ai.cpp
+    src/air.cpp
+    src/transport.cpp
     src/combat.cpp
     src/command.cpp
     src/economy.cpp

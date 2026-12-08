@@ -21,6 +21,7 @@ struct CellCoord {
 enum class MapPreset : std::uint8_t {
     Random = 0,      // rolling noise terrain from the seed
     IronValley = 1,  // the M2 test map: two bases split by a river with three fords
+    HarborPoint = 2, // coastal map: two seas with islands, a harbour by each base, a river mouth at each end
 };
 
 struct MapDesc {
@@ -85,6 +86,7 @@ public:
 private:
     void generateHeights();
     void generateIronValley();
+    void generateHarborPoint();
     void computeCosts();
     void generateCover();
 
