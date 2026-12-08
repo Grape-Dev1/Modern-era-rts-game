@@ -10,6 +10,7 @@
 #include "rts/assets/model.hpp"
 #include "rts/core/log.hpp"
 #include "rts/sim/scenario.hpp"
+#include "hud.hpp"
 
 namespace rts::game {
 
@@ -20,11 +21,15 @@ constexpr float kTickSeconds = 1.0f / static_cast<float>(sim::World::kTicksPerSe
 glm::vec3 unitSize(std::uint16_t kind) {
     // Slightly larger than life so units read well from the RTS camera height.
     switch (kind) {
-        case sim::kInfantry: return {1.4f, 2.0f, 1.4f};
+        case sim::kRifleman:
+        case sim::kAtSoldier: return {1.4f, 2.0f, 1.4f};
         case sim::kIfv: return {3.4f, 2.6f, 7.0f};
+        case sim::kArtillery: return {3.4f, 3.0f, 8.5f};
         default: return {3.8f, 2.4f, 8.0f};
     }
 }
+
+bool isInfantryKind(std::uint16_t kind) { return sim::unitDef(kind).infantry; }
 
 glm::vec4 unitColor(sim::TeamId team, std::uint16_t kind) {
     // Team 0: olive/blue-grey. Team 1: desert tan/red. Shade by vehicle type.
@@ -32,7 +37,8 @@ glm::vec4 unitColor(sim::TeamId team, std::uint16_t kind) {
         {{0.32f, 0.42f, 0.62f}, {0.26f, 0.36f, 0.55f}, {0.22f, 0.30f, 0.48f}},
         {{0.70f, 0.33f, 0.26f}, {0.62f, 0.28f, 0.22f}, {0.55f, 0.24f, 0.20f}},
     };
-    return glm::vec4(teams[team % 2][std::min<std::uint16_t>(kind, 2)], 1.0f);
+    std::size_t shade = isInfantryKind(kind) ? 0 : (kind == sim::kIfv ? 1 : 2);
+    return glm::vec4(teams[team % 2][shade], 1.0f);
 }
 
 // Team colours for "team_paint" model materials (player slots 1 and 2 from the art style guide).
@@ -43,21 +49,63 @@ glm::vec4 teamColor(sim::TeamId team) {
 
 // Models are authored at real size; infantry is drawn larger so soldiers stay readable from the
 // RTS camera (the style guide allows 10-30 percent exaggeration for readability).
-float modelScale(std::uint16_t kind) { return kind == sim::kInfantry ? 1.3f : 1.0f; }
+float modelScale(std::uint16_t kind) { return isInfantryKind(kind) ? 1.3f : 1.0f; }
 
 const char* modelFile(std::uint16_t kind) {
     switch (kind) {
-        case sim::kInfantry: return "models/varkov/rifleman.glb";
+        case sim::kRifleman: return "models/varkov/rifleman.glb";
+        case sim::kAtSoldier: return "models/varkov/at_soldier.glb";
         case sim::kIfv: return "models/varkov/ifv.glb";
+        case sim::kArtillery: return "models/varkov/spg.glb";
         default: return "models/varkov/mbt_heavy.glb";
     }
 }
 
+const char* autonomyName(sim::Autonomy a) {
+    switch (a) {
+        case sim::Autonomy::Off: return "Off";
+        case sim::Autonomy::Limited: return "Limited";
+        case sim::Autonomy::Full: return "Full";
+    }
+    return "?";
+}
+
+// Effect colours: alpha 2 makes the renderer draw the box self-lit.
+constexpr glm::vec4 kTracerColor{1.0f, 0.85f, 0.45f, 2.0f};
+constexpr glm::vec4 kShellColor{1.0f, 0.6f, 0.25f, 2.0f};
+constexpr glm::vec4 kFlashColor{1.0f, 0.9f, 0.6f, 2.0f};
+constexpr glm::vec4 kFireColor{1.0f, 0.5f, 0.15f, 2.0f};
+constexpr glm::vec4 kDustColor{0.45f, 0.4f, 0.33f, 1.0f};
+constexpr glm::vec4 kWreckColor{0.08f, 0.075f, 0.07f, 1.0f};
+
 }  // namespace
 
 Game::Game(const GameOptions& options) : options_(options), window_("Modern Era RTS", 1600, 900) {
+    render::RendererOptions ro;
+    ro.vsync = options.vsync;
+    ro.validation = options.validation;
+    ro.shaderDir = options.shaderDir;
+    renderer_ = std::make_unique<render::Renderer>(window_, ro);
+    showModels_ = options.useModels;
+    if (options.useModels) loadUnitModels();
+
+    // Interactive skirmish without a difficulty on the command line: show the start menu
+    // (over a live preview of the map) and start the real match from there.
+    menu_ = options.forceMenu || (options.frames == 0 && options.replayPath.empty() && !options.battle && !options.difficulty && !options.noAi && !options.watchAi);
+    startMatch(options.difficulty.value_or(sim::AiDifficulty::Normal), options.map);
+}
+
+void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
+    const GameOptions& options = options_;
     sim::WorldConfig config;
-    sim::ScenarioDesc scenario{options.unitsPerTeam, options.seed + 1};
+    sim::ScenarioDesc scenario{options.unitsPerTeam, options.seed + 1,
+                               options.battle ? sim::ScenarioMode::Battle : sim::ScenarioMode::Skirmish};
+    if (!options.battle) {
+        // Team 1 is the computer; with --watch both sides are.
+        scenario.computerTeams = options.noAi ? 0 : (options.watchAi ? 3 : 2);
+        scenario.difficulty = difficulty;
+    }
+    playback_.reset();
     if (!options.replayPath.empty()) {
         playback_ = sim::Replay::load(options.replayPath);
         if (!playback_) throw std::runtime_error("cannot read replay " + options.replayPath);
@@ -67,35 +115,105 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
     } else {
         config.seed = options.seed;
         config.map.seed = options.seed;
+        config.map.preset = options.battle ? sim::MapPreset::Random : preset;
     }
     world_ = std::make_unique<sim::World>(config);
     sim::spawnScenario(*world_, scenario);
+    recorder_.reset();
+    demo_.reset();
     if (playback_) {
         for (const auto& c : playback_->commands) world_->schedule(c);
     } else {
         recorder_ = std::make_unique<sim::ReplayRecorder>(config, scenario);
         if (options.demoOrders) demo_ = std::make_unique<sim::ScriptedOrders>(options.seed + 2);
     }
-
-    render::RendererOptions ro;
-    ro.vsync = options.vsync;
-    ro.validation = options.validation;
-    ro.shaderDir = options.shaderDir;
-    renderer_ = std::make_unique<render::Renderer>(window_, ro);
+    selection_.clear();
+    selectedSet_.clear();
+    effects_.clear();
+    placing_.reset();
+    lastFight_.reset();
 
     const sim::Map& map = world_->map();
+    terrain_ = {};
     terrain_.width = map.width();
     terrain_.height = map.height();
     terrain_.cellSize = map.cellSize().toFloat();
     terrain_.seaLevel = map.desc().seaLevel.toFloat();
     terrain_.heights.reserve(map.vertexHeights().size());
     for (Fixed h : map.vertexHeights()) terrain_.heights.push_back(h.toFloat());
+    renderer_->waitIdle();
     renderer_->setTerrain(terrain_);
-    showModels_ = options.useModels;
-    if (options.useModels) loadUnitModels();
 
     // Start looking at the player's army.
     camera_.focus = {map.worldWidth().toFloat() * 0.25f, map.worldHeight().toFloat() * 0.25f};
+    for (auto e : world_->registry().view<const sim::Building, const sim::Owner, const sim::Transform>()) {
+        if (world_->registry().get<const sim::Owner>(e).team != kLocalPlayer) continue;
+        const auto& tr = world_->registry().get<const sim::Transform>(e);
+        camera_.focus = {tr.pos.x.toFloat() + 30.0f, tr.pos.y.toFloat() + 30.0f};  // start over our HQ
+        camera_.height = 180.0f;
+    }
+    if (menu_) {
+        camera_.focus = {map.worldWidth().toFloat() * 0.5f, map.worldHeight().toFloat() * 0.5f};
+        camera_.height = 520.0f;
+    }
+    if (options.lookAt) camera_.focus = *options.lookAt;
+
+    for (std::uint32_t t = 0; t < options.warmupTicks; ++t) stepSimulation();
+    effects_.clear();
+    // After a warm-up with no explicit camera spot, look at the latest fighting.
+    if (options.warmupTicks > 0 && !options.lookAt && lastFight_) camera_.focus = *lastFight_;
+    if (options.cameraHeight > 0.0f) camera_.height = options.cameraHeight;
+    camera_.clamp();
+    camera_.focusHeight = terrainHeight(camera_.focus.x, camera_.focus.y);
+}
+
+void Game::buildMenu() {
+    Hud hud(overlay_);
+    buttons_.clear();
+    glm::vec2 vp = renderer_->viewportSize();
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    hud.rect({0, 0}, vp, {0.0f, 0.0f, 0.0f, 0.35f});
+    glm::vec2 size{560, 470};
+    glm::vec2 lo = vp * 0.5f - size * 0.5f;
+    hud.rect(lo, lo + size, {0.05f, 0.06f, 0.05f, 0.92f});
+    hud.frame(lo, lo + size, {0.55f, 0.65f, 0.45f, 1.0f}, 2.0f);
+    const glm::vec4 fg{0.93f, 0.95f, 0.86f, 1.0f}, dim{0.7f, 0.74f, 0.66f, 1.0f};
+    hud.text(lo + glm::vec2(24, 22), "MODERN ERA RTS", 4.0f, fg);
+    hud.text(lo + glm::vec2(26, 62), "SKIRMISH: VARKOV UNION VS VARKOV UNION", 1.5f, dim);
+
+    hud.text(lo + glm::vec2(24, 96), "MAP", 2.0f, fg);
+    const char* maps[2] = {"IRON VALLEY", "RANDOM HILLS"};
+    for (int i = 0; i < 2; ++i) {
+        glm::vec2 blo = lo + glm::vec2(24 + i * 258, 120);
+        bool on = static_cast<int>(menuMap_) == (i == 0 ? 1 : 0);
+        hud.rect(blo, blo + glm::vec2(250, 34), on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : glm::vec4{0.12f, 0.14f, 0.12f, 0.9f});
+        hud.text(blo + glm::vec2(10, 10), maps[i], 2.0f, on ? fg : dim);
+        buttons_.push_back({blo, blo + glm::vec2(250, 34), HudButton::Action::MenuMap, static_cast<std::uint16_t>(i == 0 ? 1 : 0), true});
+    }
+
+    hud.text(lo + glm::vec2(24, 176), "OPPONENT - PICK TO START", 2.0f, fg);
+    const char* names[4] = {"EASY", "NORMAL", "HARD", "BRUTAL"};
+    const char* notes[4] = {"SLOW, CAUTIOUS SOLDIERS", "FULL AUTONOMY", "FASTER, ATTACKS SOONER", "FAST AND +50% INCOME"};
+    for (int i = 0; i < 4; ++i) {
+        glm::vec2 blo = lo + glm::vec2(24 + (i % 2) * 258, 200 + (i / 2) * 62);
+        hud.button(blo, {250, 54}, names[i], notes[i], mouse, true);
+        buttons_.push_back({blo, blo + glm::vec2(250, 54), HudButton::Action::MenuStart, static_cast<std::uint16_t>(i + 1), true});
+    }
+    glm::vec2 wlo = lo + glm::vec2(24, 336);
+    hud.button(wlo, {508, 46}, "WATCH COMPUTER VS COMPUTER", "BOTH SIDES PLAYED BY THE AI (NORMAL)", mouse, true);
+    buttons_.push_back({wlo, wlo + glm::vec2(508, 46), HudButton::Action::MenuWatch, 2, true});
+    hud.text(lo + glm::vec2(24, 404), "DESTROY THE ENEMY HEADQUARTERS TO WIN.", 1.5f, dim);
+    hud.text(lo + glm::vec2(24, 424), "CAPTURE SUPPLY POINTS WITH INFANTRY FOR INCOME.", 1.5f, dim);
+    hud.text(lo + glm::vec2(24, 444), "F10 DURING A MATCH OPENS THIS MENU (STARTS A NEW MATCH)", 1.5f, dim);
+}
+
+void Game::stepSimulation() {
+    if (demo_) {
+        for (auto& c : demo_->generate(*world_)) submit(std::move(c));
+    }
+    world_->step();
+    collectEvents();
+    if (recorder_) recorder_->recordTick(world_->lastChecksum());
 }
 
 Game::~Game() {
@@ -161,19 +279,571 @@ void Game::submit(sim::Command c) {
     world_->schedule(std::move(c));
 }
 
-void Game::issueMove() {
+std::optional<std::uint32_t> Game::pickEnemy(glm::vec2 pixel) const {
+    const auto& reg = world_->registry();
+    const sim::Map& map = world_->map();
+    glm::vec2 vp = renderer_->viewportSize();
+    auto view = reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind>();
+    std::optional<std::uint32_t> best;
+    float bestDist = 18.0f;
+    for (auto e : view) {
+        const auto& tr = view.get<const sim::Transform>(e);
+        if (view.get<const sim::Owner>(e).team == kLocalPlayer || !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        float lift = isInfantryKind(view.get<const sim::UnitKind>(e).id) ? 1.0f : 1.5f;
+        glm::vec2 sp;
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + lift, z}, vp, sp)) continue;
+        float d = glm::length(sp - pixel);
+        if (d < bestDist) {
+            bestDist = d;
+            best = sim::World::idOf(e);
+        }
+    }
+    if (best) return best;
+    // Enemy buildings: anywhere on the footprint.
+    if (auto ground = pickGround(pixel)) {
+        for (auto e : reg.view<const sim::Building, const sim::Transform, const sim::Owner, const sim::UnitKind>()) {
+            const auto& tr = reg.get<const sim::Transform>(e);
+            if (reg.get<const sim::Owner>(e).team == kLocalPlayer || !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
+            float half = static_cast<float>(sim::unitDef(reg.get<const sim::UnitKind>(e).id).footprint) * 2.0f;
+            if (std::abs(ground->x - tr.pos.x.toFloat()) <= half && std::abs(ground->z - tr.pos.y.toFloat()) <= half) return sim::World::idOf(e);
+        }
+    }
+    return best;
+}
+
+// Right click: attack the enemy under the cursor, otherwise move there.
+// Ctrl + right click: attack-move (fight anything met on the way).
+// Alt + right click: artillery barrage on that spot.
+void Game::issueOrder() {
     if (selection_.empty() || playback_) return;
-    auto hit = pickGround({input_.mouseX, input_.mouseY});
-    if (!hit) return;
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    const auto& reg = world_->registry();
+    bool onlyBuildings = std::all_of(selection_.begin(), selection_.end(),
+                                     [&](std::uint32_t id) { return reg.all_of<sim::Building>(sim::World::entityOf(id)); });
+    if (onlyBuildings) {
+        auto hit = pickGround(mouse);
+        if (!hit) return;
+        sim::Command c;
+        c.tick = world_->tick() + kInputDelayTicks;
+        c.player = kLocalPlayer;
+        c.type = sim::CommandType::SetRally;
+        c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};
+        c.units = selection_;
+        submit(std::move(c));
+        moveMarker_ = hit;
+        moveMarkerTime_ = 1.0f;
+        markerColor_ = {0.4f, 0.8f, 1.0f};
+        return;
+    }
     sim::Command c;
     c.tick = world_->tick() + kInputDelayTicks;
     c.player = kLocalPlayer;
-    c.type = sim::CommandType::Move;
-    c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};  // client to sim boundary: quantise once here
+    c.units = selection_;
+    bool alt = input_.down(SDL_SCANCODE_LALT) || input_.down(SDL_SCANCODE_RALT);
+    bool ctrl = input_.down(SDL_SCANCODE_LCTRL) || input_.down(SDL_SCANCODE_RCTRL);
+    if (auto enemy = pickEnemy(mouse); enemy && !alt) {
+        c.type = sim::CommandType::Attack;
+        c.targetUnit = *enemy;
+        markerColor_ = {1.0f, 0.3f, 0.25f};
+    } else {
+        auto hit = pickGround(mouse);
+        if (!hit) return;
+        c.type = alt ? sim::CommandType::AttackGround : (ctrl ? sim::CommandType::AttackMove : sim::CommandType::Move);
+        c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};  // client to sim boundary: quantise once here
+        markerColor_ = c.type == sim::CommandType::Move ? glm::vec3{0.4f, 1.0f, 0.4f} : glm::vec3{1.0f, 0.55f, 0.2f};
+    }
+    if (c.type == sim::CommandType::Attack) {
+        const auto& tr = world_->registry().get<sim::Transform>(sim::World::entityOf(c.targetUnit));
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        moveMarker_ = glm::vec3{x, terrainHeight(x, z), z};
+    } else {
+        moveMarker_ = glm::vec3{c.target.x.toFloat(), terrainHeight(c.target.x.toFloat(), c.target.y.toFloat()), c.target.y.toFloat()};
+    }
+    moveMarkerTime_ = 1.0f;
+    submit(std::move(c));
+}
+
+void Game::pruneSelection() {
+    const auto& reg = world_->registry();
+    std::erase_if(selection_, [&](std::uint32_t id) {
+        if (reg.valid(sim::World::entityOf(id))) return false;
+        selectedSet_.erase(id);
+        return true;
+    });
+}
+
+void Game::collectEvents() {
+    const sim::Map& map = world_->map();
+    for (const sim::SimEvent& ev : world_->events()) {
+        float x = ev.pos.x.toFloat(), z = ev.pos.y.toFloat();
+        if (ev.type == sim::SimEvent::Type::Death) lastFight_ = glm::vec2{x, z};
+        if (!world_->fog().visible(kLocalPlayer, map.cellOf(ev.pos))) continue;
+        glm::vec3 p{x, terrainHeight(x, z), z};
+        const sim::WeaponDef& w = sim::unitDef(ev.kind).weapons[ev.weapon];
+        Effect fx;
+        fx.pos = p;
+        switch (ev.type) {
+            case sim::SimEvent::Type::Fire:
+                fx.type = Effect::Type::MuzzleFlash;
+                fx.pos.y += isInfantryKind(ev.kind) ? 1.5f : 2.2f;
+                fx.life = 0.08f;
+                fx.size = w.damageType == sim::DamageType::SmallArms ? 0.4f : (w.indirect ? 2.2f : 1.2f);
+                fx.color = kFlashColor;
+                break;
+            case sim::SimEvent::Type::Impact:
+                if (w.damageType == sim::DamageType::SmallArms) {
+                    if (ev.hit) continue;  // bullet hits are shown by the target's health bar
+                    fx.type = Effect::Type::Dust;
+                    fx.life = 0.4f;
+                    fx.size = 0.5f;
+                    fx.color = kDustColor;
+                } else {
+                    fx.type = w.splashRadius >= 5_fx ? Effect::Type::BigExplosion : Effect::Type::Explosion;
+                    fx.life = fx.type == Effect::Type::BigExplosion ? 0.9f : 0.45f;
+                    fx.size = std::max(1.2f, w.splashRadius.toFloat() * 0.8f);
+                    fx.color = kFireColor;
+                    Effect dust = fx;
+                    dust.type = Effect::Type::Dust;
+                    dust.life = fx.life * 3.0f;
+                    dust.size = fx.size * 1.3f;
+                    dust.color = kDustColor;
+                    effects_.push_back(dust);
+                }
+                break;
+            case sim::SimEvent::Type::Death: {
+                fx.type = Effect::Type::BigExplosion;
+                fx.life = 0.8f;
+                fx.size = isInfantryKind(ev.kind) ? 0.0f : 4.0f;
+                fx.color = kFireColor;
+                if (!isInfantryKind(ev.kind)) {
+                    // Burnt-out hull stays on the battlefield for a while.
+                    Effect wreck;
+                    wreck.type = Effect::Type::Wreck;
+                    wreck.pos = p;
+                    wreck.life = 40.0f;
+                    wreck.size = 1.0f;
+                    wreck.yaw = static_cast<float>(ev.pos.x.raw() % 628) / 100.0f;
+                    wreck.color = glm::vec4(unitSize(ev.kind) * glm::vec3(1.0f, 0.6f, 1.0f), 0.0f);
+                    effects_.push_back(wreck);
+                }
+                if (fx.size == 0.0f) continue;
+                break;
+            }
+        }
+        effects_.push_back(fx);
+    }
+}
+
+void Game::buildEffects(float alpha) {
+    // Projectiles in flight: bright tracers, rockets and shells (lobbed ones fly a high arc).
+    const sim::Map& map = world_->map();
+    auto& reg = world_->registry();
+    auto shots = reg.view<const sim::Projectile>();
+    for (auto e : shots) {
+        const auto& pr = shots.get<const sim::Projectile>(e);
+        glm::vec2 a{pr.prevPos.x.toFloat(), pr.prevPos.y.toFloat()}, b{pr.pos.x.toFloat(), pr.pos.y.toFloat()};
+        glm::vec2 xz = a + (b - a) * alpha;
+        if (!world_->fog().visible(kLocalPlayer, map.cellOf(pr.pos)) && !world_->fog().visible(kLocalPlayer, map.cellOf(pr.from))) continue;
+        const sim::WeaponDef& w = sim::unitDef(pr.shooterKind).weapons[pr.weapon];
+        float total = static_cast<float>(pr.totalTicks);
+        float progress = std::clamp((total - static_cast<float>(pr.ticksLeft) - 1.0f + alpha) / total, 0.0f, 1.0f);
+        float fromH = terrainHeight(pr.from.x.toFloat(), pr.from.y.toFloat()) + (isInfantryKind(pr.shooterKind) ? 1.5f : 2.2f);
+        float toH = terrainHeight(pr.to.x.toFloat(), pr.to.y.toFloat()) + 1.0f;
+        float y = fromH + (toH - fromH) * progress + pr.arcHeight.toFloat() * 4.0f * progress * (1.0f - progress);
+        glm::vec2 dir = glm::vec2{pr.to.x.toFloat(), pr.to.y.toFloat()} - glm::vec2{pr.from.x.toFloat(), pr.from.y.toFloat()};
+        float yaw = std::atan2(dir.x, dir.y);
+        bool small = w.damageType == sim::DamageType::SmallArms || w.damageType == sim::DamageType::Autocannon;
+        glm::vec3 size = small ? glm::vec3{0.12f, 0.12f, 3.0f} : glm::vec3{0.35f, 0.35f, w.indirect ? 1.2f : 2.5f};
+        instances_.push_back({glm::vec4(xz.x, y, xz.y, yaw), glm::vec4(size, 0.0f), small ? kTracerColor : kShellColor});
+    }
+
+    for (const Effect& fx : effects_) {
+        float t = std::clamp(fx.age / fx.life, 0.0f, 1.0f);
+        switch (fx.type) {
+            case Effect::Type::MuzzleFlash:
+                instances_.push_back({glm::vec4(fx.pos, 0.0f), glm::vec4(glm::vec3(fx.size), 0.0f), fx.color});
+                break;
+            case Effect::Type::Explosion:
+            case Effect::Type::BigExplosion: {
+                float s = fx.size * (0.4f + 1.2f * t);
+                glm::vec4 c = fx.color;
+                c.r *= 1.0f - 0.5f * t;
+                c.g *= 1.0f - 0.8f * t;
+                c.b *= 1.0f - 0.9f * t;
+                instances_.push_back({glm::vec4(fx.pos - glm::vec3(0, s * 0.2f, 0), fx.age * 3.0f), glm::vec4(s, s * 0.8f, s, 0.0f), c});
+                break;
+            }
+            case Effect::Type::Dust: {
+                float s = fx.size * (0.6f + 1.6f * t);
+                float h = s * (1.0f - t) + 0.05f;
+                instances_.push_back({glm::vec4(fx.pos, fx.age), glm::vec4(s, h, s, 0.0f), fx.color});
+                break;
+            }
+            case Effect::Type::Wreck: {
+                // Sinks into the ground over its last few seconds.
+                float sink = std::max(0.0f, (fx.age - (fx.life - 5.0f)) / 5.0f);
+                glm::vec3 size{fx.color.x, fx.color.y, fx.color.z};
+                instances_.push_back({glm::vec4(fx.pos - glm::vec3(0, size.y * sink, 0), fx.yaw), glm::vec4(size, 0.0f), kWreckColor});
+                break;
+            }
+        }
+    }
+}
+
+void Game::buildTerrainFeatures() {
+    // Trees, scrub and shell craters: drawn as simple boxes around the camera for now.
+    const sim::Map& map = world_->map();
+    float radius = std::clamp(camera_.height * 2.2f, 220.0f, 700.0f);
+    float cs = map.cellSize().toFloat();
+    auto c0x = static_cast<std::int32_t>((camera_.focus.x - radius) / cs), c1x = static_cast<std::int32_t>((camera_.focus.x + radius) / cs);
+    auto c0y = static_cast<std::int32_t>((camera_.focus.y - radius) / cs), c1y = static_cast<std::int32_t>((camera_.focus.y + radius) / cs);
+    c0x = std::max(c0x, 0);
+    c0y = std::max(c0y, 0);
+    c1x = std::min(c1x, map.width() - 1);
+    c1y = std::min(c1y, map.height() - 1);
+    const auto& features = map.features();
+    std::size_t budget = 9000;
+    for (std::int32_t y = c0y; y <= c1y && budget > 0; ++y) {
+        for (std::int32_t x = c0x; x <= c1x && budget > 0; ++x) {
+            sim::Feature f = features[static_cast<std::size_t>(y * map.width() + x)];
+            if (f == sim::Feature::None || f == sim::Feature::Wreck) continue;
+            if (world_->fog().at(kLocalPlayer, {x, y}) == sim::Visibility::Unexplored) continue;
+            // Stable per-cell jitter so trees don't sit on a grid.
+            auto h = static_cast<std::uint32_t>(x * 73856093) ^ static_cast<std::uint32_t>(y * 19349663);
+            float jx = static_cast<float>(h & 0xFF) / 255.0f - 0.5f, jz = static_cast<float>((h >> 8) & 0xFF) / 255.0f - 0.5f;
+            float r = static_cast<float>((h >> 16) & 0xFF) / 255.0f;
+            float px = (static_cast<float>(x) + 0.5f + jx * 0.6f) * cs, pz = (static_cast<float>(y) + 0.5f + jz * 0.6f) * cs;
+            float py = terrainHeight(px, pz);
+            switch (f) {
+                case sim::Feature::Woods: {
+                    float hgt = 7.0f + r * 5.0f;
+                    instances_.push_back({glm::vec4(px, py, pz, r * 6.28f), glm::vec4(0.4f, hgt * 0.45f, 0.4f, 0.0f), {0.22f, 0.16f, 0.1f, 1.0f}});
+                    instances_.push_back({glm::vec4(px, py + hgt * 0.35f, pz, r * 6.28f), glm::vec4(3.2f + r, hgt * 0.65f, 3.2f + r, 0.0f),
+                                          {0.08f + r * 0.04f, 0.16f + r * 0.05f, 0.06f, 1.0f}});
+                    budget -= 2;
+                    break;
+                }
+                case sim::Feature::Scrub:
+                    instances_.push_back({glm::vec4(px, py, pz, r * 6.28f), glm::vec4(1.8f + r, 0.8f + r * 0.4f, 1.6f, 0.0f), {0.2f, 0.22f, 0.13f, 1.0f}});
+                    --budget;
+                    break;
+                case sim::Feature::Crater:
+                    instances_.push_back({glm::vec4(px, py - 0.25f, pz, r * 6.28f), glm::vec4(3.4f, 0.32f, 3.4f, 0.0f), {0.1f, 0.085f, 0.07f, 1.0f}});
+                    --budget;
+                    break;
+                default: break;
+            }
+        }
+    }
+}
+
+void Game::setAutonomy(sim::Autonomy a) {
+    if (playback_) return;
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::SetAutonomy;
+    c.param = static_cast<std::uint8_t>(a);
+    submit(std::move(c));
+}
+
+void Game::setStance(sim::Stance st) {
+    if (playback_ || selection_.empty()) return;
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::SetStance;
+    c.param = static_cast<std::uint8_t>(st);
     c.units = selection_;
     submit(std::move(c));
-    moveMarker_ = hit;
-    moveMarkerTime_ = 1.0f;
+}
+
+
+namespace {
+
+struct Part {
+    glm::vec3 offset;  // local: x right, y up, z forward (metres)
+    glm::vec3 size;
+    int color;         // 0 concrete, 1 dark, 2 team, 3 metal, 4 glass
+};
+
+// Stand-in building shapes made of boxes until real models exist.
+std::vector<Part> buildingParts(std::uint16_t kind) {
+    switch (kind) {
+        case sim::kHeadquarters:
+            return {{{0, 0, 0}, {17, 5, 17}, 0},       {{0, 5, -1}, {12, 3.5f, 11}, 0},   {{-5.5f, 0, -5.5f}, {4, 14, 4}, 1},
+                    {{0, 8.5f, -1}, {9, 0.4f, 8}, 2},  {{-5.5f, 14, -5.5f}, {0.3f, 9, 0.3f}, 3}, {{3, 8.5f, 4}, {2.5f, 1.2f, 2.5f}, 3},
+                    {{0, 1.2f, 8.6f}, {6, 2.4f, 0.3f}, 4}, {{6, 5, 6}, {3.5f, 0.6f, 3.5f}, 2}};
+        case sim::kBarracks:
+            return {{{0, 0, 3.5f}, {14, 4, 5.5f}, 0}, {{0, 0, -3.5f}, {14, 4, 5.5f}, 0}, {{0, 4, 3.5f}, {14.4f, 0.5f, 6}, 1},
+                    {{0, 4, -3.5f}, {14.4f, 0.5f, 6}, 1}, {{0, 4.5f, 3.5f}, {4, 0.2f, 3}, 2}, {{-6, 0, 0}, {1.5f, 6, 1.5f}, 3},
+                    {{0, 0, 0}, {3, 3, 1.4f}, 1}};
+        default:  // vehicle factory
+            return {{{0, 0, -1}, {18, 8, 15}, 0},  {{0, 8, -1}, {18.6f, 0.8f, 15.6f}, 1}, {{0, 0, 6.6f}, {10, 6.5f, 0.4f}, 1},
+                    {{0, 8.8f, -1}, {6, 0.2f, 12}, 2}, {{-7, 8, -6}, {1.5f, 6, 1.5f}, 3},    {{7, 0, -8}, {4, 3, 3}, 3},
+                    {{0, 0, 8.5f}, {10, 0.15f, 4}, 1}};
+    }
+}
+
+glm::vec4 partColor(int c, glm::vec4 team, bool built) {
+    glm::vec4 col;
+    switch (c) {
+        case 0: col = {0.46f, 0.45f, 0.40f, 1.0f}; break;
+        case 1: col = {0.17f, 0.18f, 0.17f, 1.0f}; break;
+        case 2: col = team * glm::vec4(0.8f, 0.8f, 0.8f, 1.0f); break;
+        case 3: col = {0.3f, 0.31f, 0.3f, 1.0f}; break;
+        default: col = {0.1f, 0.14f, 0.18f, 1.0f}; break;
+    }
+    if (!built) col = glm::mix(col, glm::vec4{0.75f, 0.68f, 0.45f, 1.0f}, 0.45f);  // raw timber and scaffolding
+    col.a = 1.0f;
+    return col;
+}
+
+}  // namespace
+
+void Game::buildBuildings(float /*alpha*/) {
+    auto& reg = world_->registry();
+    const sim::Map& map = world_->map();
+    auto view = reg.view<const sim::Building, const sim::Transform, const sim::Owner, const sim::UnitKind>();
+    for (auto e : view) {
+        const auto& tr = view.get<const sim::Transform>(e);
+        sim::TeamId team = view.get<const sim::Owner>(e).team;
+        if (team != kLocalPlayer && world_->fog().at(kLocalPlayer, map.cellOf(tr.pos)) == sim::Visibility::Unexplored) continue;
+        std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
+        const auto& b = view.get<const sim::Building>(e);
+        const sim::UnitDef& def = sim::unitDef(kind);
+        float progress = b.complete ? 1.0f : 0.15f + 0.85f * static_cast<float>(b.progress) / static_cast<float>(std::max<int>(def.buildTicks, 1));
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        float yaw = std::atan2(tr.facing.x.toFloat(), tr.facing.y.toFloat());
+        // Snap to the nearest quarter turn so buildings sit square on the grid.
+        yaw = std::round(yaw / 1.5707963f) * 1.5707963f;
+        float c = std::cos(yaw), sn = std::sin(yaw);
+        float half = static_cast<float>(def.footprint) * 2.0f;
+        float ground = std::min({terrainHeight(x - half, z - half), terrainHeight(x + half, z - half), terrainHeight(x - half, z + half),
+                                 terrainHeight(x + half, z + half), terrainHeight(x, z)});
+        float sel = selectedSet_.count(sim::World::idOf(e)) ? 1.0f : 0.0f;
+        // Foundation slab hides uneven ground.
+        instances_.push_back({glm::vec4(x, ground - 1.5f, z, yaw), glm::vec4(half * 2.0f + 1.0f, 2.0f, half * 2.0f + 1.0f, sel), {0.3f, 0.29f, 0.26f, 1.0f}});
+        for (const Part& p : buildingParts(kind)) {
+            glm::vec3 o = p.offset * glm::vec3(1.0f, progress, 1.0f);
+            glm::vec3 world{x + c * o.x + sn * o.z, ground + 0.5f + o.y, z - sn * o.x + c * o.z};
+            instances_.push_back({glm::vec4(world, yaw), glm::vec4(p.size * glm::vec3(1.0f, progress, 1.0f), sel), partColor(p.color, teamColor(team), b.complete)});
+        }
+    }
+
+    // Supply points: a slab, a mast and a flag in the owner's colour (white when neutral).
+    auto points = reg.view<const sim::CapturePoint, const sim::Transform>();
+    for (auto e : points) {
+        const auto& cp = points.get<const sim::CapturePoint>(e);
+        const auto& tr = points.get<const sim::Transform>(e);
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat(), y = terrainHeight(x, z);
+        glm::vec4 flag = cp.owner == sim::CapturePoint::kNeutral ? glm::vec4{0.85f, 0.85f, 0.8f, 1.0f} : teamColor(cp.owner);
+        instances_.push_back({glm::vec4(x, y - 0.4f, z, 0.0f), glm::vec4(7.0f, 0.7f, 7.0f, 0.0f), {0.35f, 0.33f, 0.28f, 1.0f}});
+        instances_.push_back({glm::vec4(x - 2.0f, y + 0.3f, z - 2.0f, 0.4f), glm::vec4(2.0f, 1.4f, 1.4f, 0.0f), {0.33f, 0.36f, 0.26f, 1.0f}});
+        instances_.push_back({glm::vec4(x, y, z, 0.0f), glm::vec4(0.25f, 10.0f, 0.25f, 0.0f), {0.3f, 0.3f, 0.3f, 1.0f}});
+        instances_.push_back({glm::vec4(x + 1.6f, y + 8.0f, z, 0.0f), glm::vec4(3.0f, 1.8f, 0.12f, 0.0f), flag});
+        glm::vec2 sp;
+        if (cp.progress < sim::CapturePoint::kFull && cp.progress > 0 && camera_.worldToScreen({x, y + 12.0f, z}, renderer_->viewportSize(), sp)) {
+            float frac = static_cast<float>(cp.progress) / static_cast<float>(sim::CapturePoint::kFull);
+            sim::TeamId who = cp.owner != sim::CapturePoint::kNeutral ? cp.owner : cp.capturer;
+            overlay_.push_back({sp - glm::vec2(21, 4), sp + glm::vec2(21, 4), {0, 0, 0, 0.7f}});
+            overlay_.push_back({sp - glm::vec2(20, 3), sp + glm::vec2(-20 + 40 * frac, 3), teamColor(who)});
+        }
+    }
+
+    // Placement ghost: green where the building fits, red where it does not.
+    if (placing_) {
+        if (auto hit = pickGround({input_.mouseX, input_.mouseY})) {
+            FVec2 want{Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};
+            bool ok = world_->canPlaceBuilding(kLocalPlayer, *placing_, want) &&
+                      world_->player(kLocalPlayer).supplyWhole() >= sim::unitDef(*placing_).cost;
+            FVec2 at = world_->snapBuilding(*placing_, want);
+            float side = static_cast<float>(sim::unitDef(*placing_).footprint) * map.cellSize().toFloat();
+            float gx = at.x.toFloat(), gz = at.y.toFloat();
+            glm::vec4 col = ok ? glm::vec4{0.3f, 1.0f, 0.4f, 2.0f} : glm::vec4{1.0f, 0.25f, 0.2f, 2.0f};
+            instances_.push_back({glm::vec4(gx, terrainHeight(gx, gz), gz, 0.0f), glm::vec4(side, 0.6f, side, 0.0f), col});
+            instances_.push_back({glm::vec4(gx, terrainHeight(gx, gz), gz, 0.0f), glm::vec4(side * 0.8f, 4.0f, side * 0.8f, 0.0f),
+                                  col * glm::vec4(0.5f, 0.5f, 0.5f, 1.0f)});
+        }
+    }
+}
+
+void Game::buildHud() {
+    Hud hud(overlay_);
+    buttons_.clear();
+    glm::vec2 vp = renderer_->viewportSize();
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    const sim::PlayerState& me = world_->player(kLocalPlayer);
+    const bool skirmish = !options_.battle;
+    const glm::vec4 fg{0.93f, 0.95f, 0.86f, 1.0f}, dim{0.7f, 0.74f, 0.66f, 1.0f}, panel{0.05f, 0.06f, 0.05f, 0.78f};
+    char buf[160];
+
+    // ---- Top bar: supply, income, autonomy, army sizes.
+    hud.rect({0, 0}, {vp.x, 30}, panel);
+    float x = 12;
+    if (skirmish) {
+        std::snprintf(buf, sizeof(buf), "SUPPLY %d", me.supplyWhole());
+        x += hud.text({x, 8}, buf, 2.0f, {1.0f, 0.86f, 0.45f, 1.0f}) + 10;
+        std::snprintf(buf, sizeof(buf), "+%d/S", me.incomePerSecond());
+        x += hud.text({x, 8}, buf, 2.0f, dim) + 30;
+    }
+    std::snprintf(buf, sizeof(buf), "ARMY %u VS %u", armyCount_[0], armyCount_[1]);
+    x += hud.text({x, 8}, buf, 2.0f, fg) + 30;
+    hud.text({x, 8}, "UNIT AUTONOMY:", 2.0f, dim);
+    x += Hud::textWidth("UNIT AUTONOMY:", 2.0f) + 8;
+    const char* names[3] = {"OFF", "LIMITED", "FULL"};
+    for (int a = 2; a >= 0; --a) {
+        bool on = static_cast<int>(world_->autonomy(kLocalPlayer)) == a;
+        float w = Hud::textWidth(names[a], 2.0f) + 12;
+        glm::vec2 lo{x, 4}, hi{x + w, 26};
+        bool hover = mouse.x >= lo.x && mouse.x <= hi.x && mouse.y >= lo.y && mouse.y <= hi.y;
+        hud.rect(lo, hi, on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : (hover ? glm::vec4{0.2f, 0.24f, 0.18f, 0.9f} : glm::vec4{0.1f, 0.12f, 0.1f, 0.9f}));
+        hud.text({x + 6, 8}, names[a], 2.0f, on ? fg : dim);
+        buttons_.push_back({lo, hi, HudButton::Action::Autonomy, static_cast<std::uint16_t>(a), true});
+        x += w + 4;
+    }
+    std::snprintf(buf, sizeof(buf), "%.0f FPS", static_cast<double>(fps_));
+    hud.text({vp.x - Hud::textWidth(buf, 2.0f) - 12, 8}, buf, 2.0f, dim);
+
+    // ---- Bottom panel: production for a selected building, otherwise the build menu.
+    if (skirmish && !playback_ && !options_.watchAi) {
+        const float ph = 92;
+        glm::vec2 lo{0, vp.y - ph};
+        hud.rect(lo, vp, panel);
+        auto& reg = world_->registry();
+        auto bid = panelBuilding();
+        float bx = 14;
+        if (bid) {
+            entt::entity be = sim::World::entityOf(*bid);
+            std::uint16_t kind = reg.get<sim::UnitKind>(be).id;
+            const auto& b = reg.get<sim::Building>(be);
+            const auto& hp = reg.get<sim::Health>(be);
+            hud.text({bx, lo.y + 10}, sim::unitDef(kind).name, 2.0f, fg);
+            std::snprintf(buf, sizeof(buf), "HP %d / %d", hp.hp, hp.maxHp);
+            hud.text({bx, lo.y + 32}, buf, 1.5f, dim);
+            if (!b.complete) {
+                std::snprintf(buf, sizeof(buf), "UNDER CONSTRUCTION %d%%",
+                              static_cast<int>(100 * b.progress / std::max<int>(sim::unitDef(kind).buildTicks, 1)));
+                hud.text({bx, lo.y + 46}, buf, 1.5f, {1.0f, 0.8f, 0.4f, 1.0f});
+            } else if (kind == sim::kHeadquarters) {
+                hud.text({bx, lo.y + 46}, "EARNS 3 SUPPLY/S. LOSE IT, LOSE THE MATCH.", 1.5f, dim);
+            }
+            bx = 330;
+            if (b.complete) {
+                for (std::uint16_t k = 0; k < sim::kUnitKindCount; ++k) {
+                    const sim::UnitDef& d = sim::unitDef(k);
+                    if (d.producedBy != kind) continue;
+                    std::snprintf(buf, sizeof(buf), "%d SUPPLY  %ds", d.cost, d.buildTicks / 20);
+                    bool can = me.supplyWhole() >= d.cost && b.queue.size() < 5;
+                    glm::vec2 blo{bx, lo.y + 10};
+                    hud.button(blo, {170, 46}, d.name, buf, mouse, can);
+                    buttons_.push_back({blo, blo + glm::vec2(170, 46), HudButton::Action::Train, k, can});
+                    bx += 178;
+                }
+                // Queue: the unit in training with its progress, then the rest.
+                float qx = bx + 20;
+                for (std::size_t i = 0; i < b.queue.size(); ++i) {
+                    const sim::UnitDef& d = sim::unitDef(b.queue[i]);
+                    glm::vec2 qlo{qx, lo.y + 12};
+                    hud.rect(qlo, qlo + glm::vec2(80, 40), {0.12f, 0.14f, 0.12f, 0.95f});
+                    std::string_view nm = d.name;
+                    hud.text(qlo + glm::vec2(4, 6), nm.substr(0, 8), 1.5f, fg);
+                    if (i == 0) {
+                        float f = static_cast<float>(b.trainTicks) / static_cast<float>(std::max<int>(d.buildTicks, 1));
+                        hud.rect(qlo + glm::vec2(4, 28), qlo + glm::vec2(4 + 72 * f, 34), {0.4f, 0.85f, 0.35f, 1.0f});
+                    }
+                    qx += 86;
+                }
+                if (!b.queue.empty()) {
+                    glm::vec2 clo{qx + 6, lo.y + 12};
+                    hud.button(clo, {74, 40}, "X", "CANCEL", mouse, true);
+                    buttons_.push_back({clo, clo + glm::vec2(74, 40), HudButton::Action::Cancel, 0, true});
+                }
+                hud.text({14, lo.y + 66}, "RIGHT CLICK THE GROUND TO SET THE RALLY POINT", 1.5f, dim);
+            }
+        } else {
+            hud.text({bx, lo.y + 10}, "BUILD", 2.0f, fg);
+            hud.text({bx, lo.y + 32}, "NEAR YOUR BASE", 1.5f, dim);
+            bx = 150;
+            const std::uint16_t menu[2] = {sim::kBarracks, sim::kFactory};
+            const char* keys[2] = {"[B] ", "[V] "};
+            for (int i = 0; i < 2; ++i) {
+                const sim::UnitDef& d = sim::unitDef(menu[i]);
+                std::snprintf(buf, sizeof(buf), "%s%d SUPPLY  %ds", keys[i], d.cost, d.buildTicks / 20);
+                bool can = me.supplyWhole() >= d.cost;
+                glm::vec2 blo{bx, lo.y + 10};
+                hud.button(blo, {200, 46}, d.name, buf, mouse, can);
+                buttons_.push_back({blo, blo + glm::vec2(200, 46), HudButton::Action::Build, menu[i], can});
+                bx += 208;
+            }
+            hud.text({bx + 20, lo.y + 14}, placing_ ? "LEFT CLICK TO PLACE, RIGHT CLICK TO CANCEL, SHIFT TO PLACE MORE"
+                                                    : "SELECT A BUILDING TO TRAIN UNITS. CAPTURE SUPPLY POINTS WITH INFANTRY.",
+                     1.0f, dim);
+            if (!selection_.empty()) {
+                std::snprintf(buf, sizeof(buf), "%zu SELECTED", selection_.size());
+                hud.text({bx + 20, lo.y + 34}, buf, 2.0f, fg);
+            }
+        }
+        // The panel itself swallows clicks.
+        buttons_.push_back({lo, vp, HudButton::Action::Build, 0xFFFF, false});
+    }
+
+    // ---- Victory / defeat banner.
+    sim::TeamId winner = world_->winner();
+    if (winner != sim::World::kNoWinner) {
+        const char* msg = winner == kLocalPlayer ? "VICTORY" : "DEFEAT";
+        glm::vec4 col = winner == kLocalPlayer ? glm::vec4{0.5f, 1.0f, 0.5f, 1.0f} : glm::vec4{1.0f, 0.4f, 0.35f, 1.0f};
+        float w = Hud::textWidth(msg, 8.0f);
+        glm::vec2 c = vp * 0.5f;
+        hud.rect({0, c.y - 60}, {vp.x, c.y + 60}, {0, 0, 0, 0.55f});
+        hud.text({c.x - w / 2, c.y - 40}, msg, 8.0f, col);
+        const char* sub = winner == kLocalPlayer ? "THE ENEMY HEADQUARTERS IS DESTROYED" : "YOUR HEADQUARTERS IS DESTROYED";
+        hud.text({c.x - Hud::textWidth(sub, 2.0f) / 2, c.y + 24}, sub, 2.0f, fg);
+    }
+}
+
+void Game::buildHealthBars() {
+    auto& reg = world_->registry();
+    const sim::Map& map = world_->map();
+    glm::vec2 vp = renderer_->viewportSize();
+    auto view = reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind, const sim::Health>();
+    for (auto e : view) {
+        const auto& hp = view.get<const sim::Health>(e);
+        bool selected = selectedSet_.count(sim::World::idOf(e)) != 0;
+        const auto* soldier = reg.try_get<sim::Soldier>(e);
+        bool acting = soldier && soldier->behavior != sim::Behavior::FollowOrders;
+        if (hp.hp >= hp.maxHp && !selected && !acting) continue;
+        const auto& tr = view.get<const sim::Transform>(e);
+        sim::TeamId team = view.get<const sim::Owner>(e).team;
+        if (team != kLocalPlayer && !world_->fog().visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
+        std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
+        bool inf = isInfantryKind(kind);
+        bool bld = sim::isBuilding(kind);
+        float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
+        glm::vec2 sp;
+        if (!camera_.worldToScreen({x, terrainHeight(x, z) + (inf ? 2.8f : (bld ? 14.0f : 4.0f)), z}, vp, sp)) continue;
+        float w = inf ? 16.0f : (bld ? 60.0f : 30.0f);
+        float frac = std::clamp(static_cast<float>(hp.hp) / static_cast<float>(hp.maxHp), 0.0f, 1.0f);
+        glm::vec2 lo{sp.x - w * 0.5f, sp.y - 2.0f}, hi{sp.x + w * 0.5f, sp.y + 2.0f};
+        overlay_.push_back({lo - glm::vec2(1.0f), hi + glm::vec2(1.0f), {0.0f, 0.0f, 0.0f, 0.65f}});
+        glm::vec4 fill = team == kLocalPlayer ? glm::vec4{0.3f + 0.7f * (1.0f - frac), 0.9f * frac + 0.1f, 0.2f, 0.95f}
+                                              : glm::vec4{0.95f, 0.25f, 0.2f, 0.95f};
+        overlay_.push_back({lo, {lo.x + w * frac, hi.y}, fill});
+        // Soldier state at a glance: a small square left of the bar.
+        if (const auto* so = reg.try_get<sim::Soldier>(e); so && team == kLocalPlayer) {
+            glm::vec4 icon{0.0f};
+            switch (so->behavior) {
+                case sim::Behavior::TakeCover:
+                case sim::Behavior::InCover: icon = {0.35f, 0.65f, 1.0f, 1.0f}; break;     // blue: in cover
+                case sim::Behavior::Prone: icon = {1.0f, 0.85f, 0.2f, 1.0f}; break;        // yellow: pinned
+                case sim::Behavior::Retreat: icon = {1.0f, 0.3f, 0.9f, 1.0f}; break;       // magenta: retreating
+                case sim::Behavior::WaitForBackup: icon = {1.0f, 1.0f, 1.0f, 1.0f}; break; // white: waiting
+                default: break;
+            }
+            if (icon.a > 0.0f) overlay_.push_back({{lo.x - 7.0f, lo.y - 1.0f}, {lo.x - 2.0f, hi.y + 1.0f}, icon});
+        }
+    }
 }
 
 void Game::issueStop() {
@@ -188,7 +858,7 @@ void Game::issueStop() {
 
 void Game::handleSelection() {
     using platform::MouseButton;
-    if (input_.pressed(MouseButton::Left)) {
+    if (input_.pressed(MouseButton::Left) && !mouseOverHud_ && !placing_) {
         dragging_ = true;
         dragStart_ = {input_.mouseX, input_.mouseY};
     }
@@ -211,7 +881,7 @@ void Game::handleSelection() {
     float bestDist = 14.0f;
     bool found = false;
     for (auto e : view) {
-        if (view.get<const sim::Owner>(e).team != kLocalPlayer) continue;
+        if (view.get<const sim::Owner>(e).team != kLocalPlayer || reg.all_of<sim::Building>(e)) continue;
         const auto& tr = view.get<const sim::Transform>(e);
         float x = tr.pos.x.toFloat(), z = tr.pos.y.toFloat();
         glm::vec2 s;
@@ -228,11 +898,36 @@ void Game::handleSelection() {
             selection_.push_back(id);
         }
     }
+    if (click && !found) {
+        // Clicked no unit: maybe one of our buildings (anywhere on its footprint).
+        if (auto ground = pickGround(end)) {
+            auto bview = reg.view<const sim::Building, const sim::Transform, const sim::Owner, const sim::UnitKind>();
+            for (auto e : bview) {
+                if (bview.get<const sim::Owner>(e).team != kLocalPlayer) continue;
+                const auto& tr = bview.get<const sim::Transform>(e);
+                float half = static_cast<float>(sim::unitDef(bview.get<const sim::UnitKind>(e).id).footprint) * 2.0f;
+                if (std::abs(ground->x - tr.pos.x.toFloat()) <= half && std::abs(ground->z - tr.pos.y.toFloat()) <= half) {
+                    std::uint32_t id = sim::World::idOf(e);
+                    if (selectedSet_.insert(id).second) selection_.push_back(id);
+                    break;
+                }
+            }
+        }
+    }
     if (click && found && selectedSet_.insert(best).second) selection_.push_back(best);
 }
 
 void Game::handleInput(float dt) {
     using platform::MouseButton;
+    if (input_.pressed(SDL_SCANCODE_F10) && options_.replayPath.empty() && !options_.battle) menu_ = true;
+    if (menu_) {
+        glm::vec2 mouse{input_.mouseX, input_.mouseY};
+        mouseOverHud_ = true;
+        if (input_.pressed(MouseButton::Left)) handleHudClick();
+        (void)mouse;
+        (void)dt;
+        return;
+    }
     if (input_.pressed(SDL_SCANCODE_ESCAPE)) {
         selection_.clear();
         selectedSet_.clear();
@@ -241,6 +936,14 @@ void Game::handleInput(float dt) {
     if (input_.pressed(SDL_SCANCODE_F12)) renderer_->requestScreenshot("screenshot.ppm");
     if (input_.pressed(SDL_SCANCODE_M)) showModels_ = !showModels_;  // compare models with M1 boxes
     if (input_.pressed(SDL_SCANCODE_S) && !input_.down(SDL_SCANCODE_LCTRL)) issueStop();
+    // Unit Autonomy (Z cycles Full -> Limited -> Off) and per-unit stances.
+    if (input_.pressed(SDL_SCANCODE_Z)) {
+        auto a = static_cast<std::uint8_t>(world_->autonomy(kLocalPlayer));
+        setAutonomy(static_cast<sim::Autonomy>(a == 0 ? 2 : a - 1));
+    }
+    if (input_.pressed(SDL_SCANCODE_G)) setStance(sim::Stance::Aggressive);
+    if (input_.pressed(SDL_SCANCODE_H)) setStance(sim::Stance::HoldPosition);
+    if (input_.pressed(SDL_SCANCODE_N)) setStance(sim::Stance::Normal);
 
     // Pan speed grows with height so it feels the same at every zoom level.
     float speed = camera_.height * 1.2f * dt;
@@ -275,8 +978,99 @@ void Game::handleInput(float dt) {
     float groundH = terrainHeight(camera_.focus.x, camera_.focus.y);
     camera_.focusHeight += (groundH - camera_.focusHeight) * std::min(1.0f, dt * 6.0f);
 
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    mouseOverHud_ = false;
+    for (const auto& b : buttons_) mouseOverHud_ = mouseOverHud_ || (mouse.x >= b.lo.x && mouse.x <= b.hi.x && mouse.y >= b.lo.y && mouse.y <= b.hi.y);
+    if (input_.pressed(MouseButton::Left) && mouseOverHud_) handleHudClick();
+
+    if (input_.pressed(SDL_SCANCODE_B)) startPlacement(sim::kBarracks);
+    if (input_.pressed(SDL_SCANCODE_V)) startPlacement(sim::kFactory);
+    if (input_.pressed(SDL_SCANCODE_BACKSPACE)) cancelTrain();
+    if (placing_) {
+        if (input_.pressed(MouseButton::Right) || input_.pressed(SDL_SCANCODE_ESCAPE)) {
+            placing_.reset();
+        } else if (input_.pressed(MouseButton::Left) && !mouseOverHud_) {
+            if (auto hit = pickGround(mouse); hit && !playback_) {
+                sim::Command c;
+                c.tick = world_->tick() + kInputDelayTicks;
+                c.player = kLocalPlayer;
+                c.type = sim::CommandType::Build;
+                c.param = static_cast<std::uint8_t>(*placing_);
+                c.target = {Fixed::fromDouble(hit->x), Fixed::fromDouble(hit->z)};
+                submit(std::move(c));
+            }
+            if (!(input_.down(SDL_SCANCODE_LSHIFT) || input_.down(SDL_SCANCODE_RSHIFT))) placing_.reset();
+        }
+        return;
+    }
+
     handleSelection();
-    if (input_.pressed(MouseButton::Right)) issueMove();
+    if (input_.pressed(MouseButton::Right)) issueOrder();
+}
+
+void Game::startPlacement(std::uint16_t kind) {
+    if (playback_) return;
+    placing_ = kind;
+    dragging_ = false;
+}
+
+std::optional<std::uint32_t> Game::panelBuilding() const {
+    const auto& reg = world_->registry();
+    for (std::uint32_t id : selection_) {
+        entt::entity e = sim::World::entityOf(id);
+        if (reg.valid(e) && reg.all_of<sim::Building>(e)) return id;
+    }
+    return std::nullopt;
+}
+
+void Game::trainUnit(std::uint16_t kind) {
+    if (playback_) return;
+    const auto& reg = world_->registry();
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::Train;
+    c.param = static_cast<std::uint8_t>(kind);
+    for (std::uint32_t id : selection_)
+        if (reg.all_of<sim::Building>(sim::World::entityOf(id))) c.units.push_back(id);
+    if (!c.units.empty()) submit(std::move(c));
+}
+
+void Game::cancelTrain() {
+    auto b = panelBuilding();
+    if (!b || playback_) return;
+    sim::Command c;
+    c.tick = world_->tick() + kInputDelayTicks;
+    c.player = kLocalPlayer;
+    c.type = sim::CommandType::CancelTrain;
+    c.units = {*b};
+    submit(std::move(c));
+}
+
+void Game::handleHudClick() {
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    for (const auto& b : buttons_) {
+        if (!(mouse.x >= b.lo.x && mouse.x <= b.hi.x && mouse.y >= b.lo.y && mouse.y <= b.hi.y) || !b.enabled) continue;
+        switch (b.action) {
+            case HudButton::Action::Build: startPlacement(b.kind); break;
+            case HudButton::Action::Train: trainUnit(b.kind); break;
+            case HudButton::Action::Cancel: cancelTrain(); break;
+            case HudButton::Action::Autonomy: setAutonomy(static_cast<sim::Autonomy>(b.kind)); break;
+            case HudButton::Action::MenuMap:
+                menuMap_ = static_cast<sim::MapPreset>(b.kind);
+                options_.watchAi = false;
+                startMatch(sim::AiDifficulty::Normal, menuMap_);  // preview the chosen map
+                break;
+            case HudButton::Action::MenuStart:
+            case HudButton::Action::MenuWatch:
+                menu_ = false;
+                options_.watchAi = b.action == HudButton::Action::MenuWatch;
+                startMatch(static_cast<sim::AiDifficulty>(b.kind), menuMap_);
+                paused_ = false;
+                break;
+        }
+        return;
+    }
 }
 
 void Game::buildFrame(float alpha) {
@@ -287,10 +1081,13 @@ void Game::buildFrame(float alpha) {
     auto& reg = world_->registry();
     const sim::Map& map = world_->map();
     const sim::FogOfWar& fog = world_->fog();
+    armyCount_[0] = armyCount_[1] = 0;
     auto view = reg.view<const sim::Transform, const sim::Owner, const sim::UnitKind>();
     for (auto e : view) {
+        if (reg.all_of<sim::Building>(e)) continue;  // drawn by buildBuildings
         const auto& tr = view.get<const sim::Transform>(e);
         sim::TeamId team = view.get<const sim::Owner>(e).team;
+        ++armyCount_[team % 2];
         if (team != kLocalPlayer && !fog.visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
         float x = tr.prevPos.x.toFloat() + (tr.pos.x.toFloat() - tr.prevPos.x.toFloat()) * alpha;
         float z = tr.prevPos.y.toFloat() + (tr.pos.y.toFloat() - tr.prevPos.y.toFloat()) * alpha;
@@ -298,17 +1095,26 @@ void Game::buildFrame(float alpha) {
         std::uint16_t kind = view.get<const sim::UnitKind>(e).id;
         float sel = selectedSet_.count(sim::World::idOf(e)) ? 1.0f : 0.0f;
         glm::vec4 posYaw(x, terrainHeight(x, z), z, yaw);
+        // Prone soldiers are drawn flattened until skinned animation lands.
+        const auto* soldier = reg.try_get<sim::Soldier>(e);
+        float squash = soldier && soldier->behavior == sim::Behavior::Prone ? 0.3f : 1.0f;
         if (showModels_ && kind < kUnitKinds && unitModels_[kind]) {
             float s = modelScale(kind);
-            modelInstances_[kind].push_back({posYaw, glm::vec4(s, s, s, sel), teamColor(team)});
+            modelInstances_[kind].push_back({posYaw, glm::vec4(s * (2.0f - squash) * 0.9f, s * squash, s * (2.0f - squash) * 0.9f, sel), teamColor(team)});
         } else {
-            instances_.push_back({posYaw, glm::vec4(unitSize(kind), sel), unitColor(team, kind)});
+            glm::vec3 size = unitSize(kind) * glm::vec3(1.0f, squash, 1.0f);
+            instances_.push_back({posYaw, glm::vec4(size, sel), unitColor(team, kind)});
         }
     }
 
     for (std::size_t kind = 0; kind < kUnitKinds; ++kind) {
         if (unitModels_[kind] && !modelInstances_[kind].empty()) modelDraws_.push_back({*unitModels_[kind], modelInstances_[kind]});
     }
+
+    buildTerrainFeatures();
+    buildBuildings(alpha);
+    buildEffects(alpha);
+    buildHealthBars();
 
     if (dragging_) {
         glm::vec2 a = dragStart_, b{input_.mouseX, input_.mouseY};
@@ -320,11 +1126,16 @@ void Game::buildFrame(float alpha) {
         overlay_.push_back({lo, {lo.x + 1, hi.y}, line});
         overlay_.push_back({{hi.x - 1, lo.y}, hi, line});
     }
+    if (menu_) {
+        buildMenu();
+        return;
+    }
+    buildHud();
     if (moveMarker_ && moveMarkerTime_ > 0) {
         glm::vec2 s;
         if (camera_.worldToScreen(*moveMarker_, renderer_->viewportSize(), s)) {
             float r = 4.0f + 10.0f * moveMarkerTime_;
-            glm::vec4 c{0.4f, 1.0f, 0.4f, moveMarkerTime_};
+            glm::vec4 c{markerColor_, moveMarkerTime_};
             overlay_.push_back({s - glm::vec2(r, 1), s + glm::vec2(r, 1), c});
             overlay_.push_back({s - glm::vec2(1, r), s + glm::vec2(1, r), c});
         }
@@ -339,8 +1150,9 @@ void Game::updateTitle(float dt) {
     framesThisSecond_ = 0;
     titleTimer_ = 0;
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "Modern Era RTS | %.0f fps | tick %u%s | %zu selected | checksum %016llx%s", fps_, world_->tick(),
-                  paused_ ? " (paused)" : "", selection_.size(), static_cast<unsigned long long>(world_->lastChecksum()),
+    std::snprintf(buf, sizeof(buf), "Modern Era RTS | %.0f fps | tick %u%s | army %u vs %u | autonomy %s | %zu selected | checksum %016llx%s", fps_,
+                  world_->tick(), paused_ ? " (paused)" : "", armyCount_[0], armyCount_[1], autonomyName(world_->autonomy(kLocalPlayer)),
+                  selection_.size(), static_cast<unsigned long long>(world_->lastChecksum()),
                   playback_ ? " | replay" : "");
     window_.setTitle(buf);
 }
@@ -362,15 +1174,14 @@ int Game::run() {
         time_ += dt;
         moveMarkerTime_ = std::max(0.0f, moveMarkerTime_ - dt);
 
+        pruneSelection();
         handleInput(dt);
+        for (auto& fx : effects_) fx.age += paused_ ? 0.0f : dt;
+        std::erase_if(effects_, [](const Effect& fx) { return fx.age >= fx.life; });
 
-        if (!paused_) accumulator += dt;
+        if (!paused_ && !menu_) accumulator += dt;
         while (accumulator >= kTickSeconds) {
-            if (demo_) {
-                for (auto& c : demo_->generate(*world_)) submit(std::move(c));
-            }
-            world_->step();
-            if (recorder_) recorder_->recordTick(world_->lastChecksum());
+            stepSimulation();
             if (playback_ && !desyncReported) {
                 std::uint32_t t = world_->tick() - 1;
                 if (t < playback_->checksums.size() && playback_->checksums[t] != world_->lastChecksum()) {

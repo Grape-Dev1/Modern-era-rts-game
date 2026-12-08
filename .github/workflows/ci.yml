@@ -74,10 +74,19 @@ jobs:
           "$BIN/rts_headless" --ticks 2400 --units 500 --seed 42 --record soak-${{ runner.os }}.rtsreplay
           "$BIN/rts_headless" --verify soak-${{ runner.os }}.rtsreplay
 
+      - name: Computer vs computer skirmish and replay
+        shell: bash
+        run: |
+          BIN=build/${{ matrix.preset }}/bin
+          "$BIN/rts_headless" --skirmish --difficulty hard --seed 23 --ticks 36000 --record skirmish-${{ runner.os }}.rtsreplay
+          "$BIN/rts_headless" --verify skirmish-${{ runner.os }}.rtsreplay
+
       - uses: actions/upload-artifact@v4
         with:
           name: replay-${{ runner.os }}
-          path: soak-${{ runner.os }}.rtsreplay
+          path: |
+            soak-${{ runner.os }}.rtsreplay
+            skirmish-${{ runner.os }}.rtsreplay
 
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
@@ -96,4 +105,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
       - name: Windows and Linux replays must be byte-identical
-        run: cmp replay-Windows/soak-Windows.rtsreplay replay-Linux/soak-Linux.rtsreplay
+        run: |
+          cmp replay-Windows/soak-Windows.rtsreplay replay-Linux/soak-Linux.rtsreplay
+          cmp replay-Windows/skirmish-Windows.rtsreplay replay-Linux/skirmish-Linux.rtsreplay

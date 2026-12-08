@@ -41,7 +41,7 @@ struct TerrainData {
 struct UnitInstance {
     glm::vec4 posYaw;     // xyz = base position, w = yaw in radians (0 = facing +z)
     glm::vec4 scaleSel;   // xyz = box size in metres (models: scale factor, 1 = as authored), w = 1 when selected
-    glm::vec4 color;      // boxes: body colour; models: team colour for "team_paint" materials
+    glm::vec4 color;      // boxes: body colour (alpha >= 2: self-lit, for effects); models: team colour for "team_paint" materials
 };
 
 using ModelId = std::uint32_t;
@@ -90,7 +90,7 @@ public:
     void waitIdle();
 
     static constexpr std::uint32_t kMaxUnits = 16384;  // boxes and model instances together, per frame
-    static constexpr std::uint32_t kMaxOverlayRects = 256;
+    static constexpr std::uint32_t kMaxOverlayRects = 16384;  // HUD text is drawn as many small rects
 
 private:
     struct Impl;

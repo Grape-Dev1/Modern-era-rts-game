@@ -2,7 +2,11 @@ add_executable(rts_tests
     main.cpp
     test_fixed.cpp
     test_flowfield.cpp
+    test_combat.cpp
+    test_soldier_ai.cpp
     test_determinism.cpp
+    test_economy.cpp
+    test_ai.cpp
     test_assets.cpp
 )
 target_link_libraries(rts_tests PRIVATE rts::sim rts::assets doctest::doctest)
