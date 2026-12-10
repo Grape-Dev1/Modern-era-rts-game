@@ -1,6 +1,7 @@
 #include "rts/net/session.hpp"
 
 #include <algorithm>
+#include <array>
 
 #include "rts/core/log.hpp"
 
@@ -15,6 +16,8 @@ std::unique_ptr<Session> Session::host(Transport& transport, PlayerSlot self, Ma
     s->slots_.push_back(s->self_);
     s->peerOfSlot_.push_back(kHostPeer);
     s->live_.push_back(true);
+    s->slots_[0].team = s->freeTeam(0);
+    s->setup_.slots = s->slots_;
     return s;
 }
 
@@ -69,7 +72,7 @@ void Session::update() {
                         slots_.erase(slots_.begin() + static_cast<std::ptrdiff_t>(i));
                         peerOfSlot_.erase(peerOfSlot_.begin() + static_cast<std::ptrdiff_t>(i));
                         live_.erase(live_.begin() + static_cast<std::ptrdiff_t>(i));
-                        broadcast(msg::Lobby{slots_});
+                        sendLobby();  // also tells the players after it their new slot numbers
                     } else if (!finals_.count(static_cast<std::uint8_t>(i))) {
                         notice_ = slots_[i].name + " left the match";
                         hostBye(static_cast<std::uint8_t>(i), msg::Bye{0, 0});  // gone without finishing: stop waiting for them
@@ -117,31 +120,86 @@ void Session::onHostMessage(PeerId peer, Message m) {
             send(peer, msg::Reject{"the match is full"});
             transport_.close(peer);
         } else {
-            slots_.push_back(PlayerSlot{hello->name.empty() ? "Player" : hello->name, 0, hello->nation});
+            slots_.push_back(PlayerSlot{hello->name.empty() ? "Player" : hello->name, kSpectator, hello->nation});
+            slots_.back().team = freeTeam(slots_.size() - 1);
             peerOfSlot_.push_back(peer);
             live_.push_back(true);
             RTS_INFO("network: {} joined", slots_.back().name);
             send(peer, msg::Welcome{static_cast<std::uint8_t>(slots_.size() - 1)});
-            broadcast(msg::Lobby{slots_});
+            sendLobby();
         }
         return;
     }
     if (slot == 0xFF) return;  // not one of ours
+    if (auto* ch = std::get_if<msg::Choose>(&m)) {
+        if (state_ == State::Lobby) applyChoice(slot, ch->team, ch->nation);
+        return;
+    }
     if (auto* c = std::get_if<msg::Commands>(&m)) hostCollect(slot, c->turn, std::move(c->commands));
     else if (auto* cs = std::get_if<msg::Checksum>(&m)) hostChecksum(slot, cs->tick, cs->value);
     else if (auto* bye = std::get_if<msg::Bye>(&m)) hostBye(slot, *bye);
+}
+
+std::uint8_t Session::freeTeam(std::size_t forSlot) const {
+    const std::uint32_t teams = std::min<std::uint32_t>(setup_.world.teams, sim::World::kMaxTeams);
+    std::array<int, 256> humansOnSide{};
+    std::uint32_t taken = 0;
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        if (i == forSlot || slots_[i].team >= teams) continue;
+        taken |= 1u << slots_[i].team;
+        ++humansOnSide[setup_.scenario.alliances[slots_[i].team]];
+    }
+    // The side with the fewest players, then the lowest team on it.
+    std::uint8_t best = kSpectator;
+    for (std::uint32_t t = 0; t < teams; ++t) {
+        if (taken & (1u << t)) continue;
+        if (best == kSpectator || humansOnSide[setup_.scenario.alliances[t]] < humansOnSide[setup_.scenario.alliances[best]])
+            best = static_cast<std::uint8_t>(t);
+    }
+    return best;
+}
+
+void Session::applyChoice(std::size_t slot, std::uint8_t team, sim::Nation nation) {
+    if (slot >= slots_.size()) return;
+    slots_[slot].nation = nation;
+    bool ok = team == kSpectator || team < setup_.world.teams;
+    for (std::size_t i = 0; i < slots_.size() && ok; ++i)
+        if (i != slot && slots_[i].team == team && team != kSpectator) ok = false;
+    if (ok) slots_[slot].team = team;
+    sendLobby();
+}
+
+void Session::choose(std::uint8_t team, sim::Nation nation) {
+    if (state_ != State::Lobby) return;
+    if (role_ == Role::Host) applyChoice(0, team, nation);
+    else send(kHostPeer, msg::Choose{team, nation});
+}
+
+void Session::configure(const sim::WorldConfig& world, const sim::ScenarioDesc& scenario) {
+    if (role_ != Role::Host || state_ != State::Lobby) return;
+    setup_.world = world;
+    setup_.scenario = scenario;
+    for (std::size_t i = 0; i < slots_.size(); ++i)
+        if (slots_[i].team != kSpectator && slots_[i].team >= world.teams) slots_[i].team = kSpectator;
+    for (std::size_t i = 0; i < slots_.size(); ++i)
+        if (slots_[i].team == kSpectator) slots_[i].team = freeTeam(i);
+    sendLobby();
+}
+
+void Session::sendLobby() {
+    setup_.slots = slots_;
+    for (std::size_t i = 1; i < peerOfSlot_.size(); ++i)
+        if (live_[i]) send(peerOfSlot_[i], msg::Lobby{setup_, static_cast<std::uint8_t>(i)});
 }
 
 void Session::start(std::optional<std::uint32_t> fixedDelayTurns) {
     if (role_ != Role::Host || state_ != State::Lobby) return;
     const std::uint32_t teams = setup_.world.teams;
     std::uint8_t humans = 0;
-    for (std::size_t i = 0; i < slots_.size(); ++i) {
-        slots_[i].team = i < teams ? static_cast<std::uint8_t>(i) : kSpectator;
-        if (i < teams) {
-            humans |= static_cast<std::uint8_t>(1u << i);
-            if (i < setup_.scenario.nations.size()) setup_.scenario.nations[i] = slots_[i].nation;
-        }
+    for (const PlayerSlot& s : slots_) {
+        if (s.team >= teams) continue;
+        humans |= static_cast<std::uint8_t>(1u << s.team);
+        setup_.scenario.nations[s.team] = s.nation;
     }
     // Teams nobody plays are played by the computer.
     setup_.scenario.computerTeams = static_cast<std::uint8_t>(((1u << teams) - 1u) & ~static_cast<std::uint32_t>(humans));
@@ -242,7 +300,10 @@ void Session::onClientMessage(Message m) {
     } else if (auto* r = std::get_if<msg::Reject>(&m)) {
         fail("the host turned us away: " + r->reason);
     } else if (auto* l = std::get_if<msg::Lobby>(&m)) {
-        slots_ = l->slots;
+        if (state_ != State::Lobby) return;
+        setup_ = l->setup;
+        slots_ = setup_.slots;
+        localSlot_ = l->you;
     } else if (auto* s = std::get_if<msg::Start>(&m)) {
         if (state_ != State::Lobby) return;
         setup_ = s->setup;

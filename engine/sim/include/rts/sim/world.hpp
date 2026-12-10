@@ -29,6 +29,7 @@ struct PlayerState {
     std::int32_t income = 0;      // hundredths per tick, recomputed every tick
     bool defeated = false;
     Nation nation = Nation::Varkov;
+    std::uint8_t alliance = 0;    // teams in the same alliance share vision and win together
     std::int32_t supplyWhole() const { return supply / 100; }
     std::int32_t incomePerSecond() const { return income * 20 / 100; }
 };
@@ -87,15 +88,23 @@ public:
     // Match setup: which nation a team plays. It decides what the team can build and train.
     void setNation(TeamId team, Nation nation) { players_[team % kMaxTeams].nation = nation; }
     Nation nation(TeamId team) const { return players_[team % kMaxTeams].nation; }
+    // Match setup: which side a team is on. By default every team is its own alliance
+    // (free for all); allies share vision, never shoot each other and win together.
+    void setAlliance(TeamId team, std::uint8_t alliance) { players_[team % kMaxTeams].alliance = alliance; }
+    std::uint8_t alliance(TeamId team) const { return players_[team % kMaxTeams].alliance; }
+    bool allied(TeamId a, TeamId b) const { return alliance(a) == alliance(b); }
+    bool hostile(TeamId a, TeamId b) const { return alliance(a) != alliance(b); }
     // Can `team` start a building of `kind` centred here? Checks ground, overlap and base range.
     bool canPlaceBuilding(TeamId team, std::uint16_t kind, FVec2 centre) const;
     // Snaps a building centre to the cell grid the way placement does.
     FVec2 snapBuilding(std::uint16_t kind, FVec2 centre) const;
     entt::entity spawnBuilding(TeamId team, std::uint16_t kind, FVec2 centre, bool complete);
     entt::entity spawnCapturePoint(FVec2 pos);
-    // The winning team once every other team has lost its headquarters, else kNoWinner.
+    // The winning alliance once every other alliance has lost all its headquarters, else
+    // kNoWinner. (With no alliances set up, alliance numbers are team numbers.)
     static constexpr TeamId kNoWinner = 0xFF;
     TeamId winner() const { return winner_; }
+    bool won(TeamId team) const { return winner_ != kNoWinner && alliance(team) == winner_; }
     // Enables victory checks (a skirmish). Plain battles never end.
     void setVictoryEnabled(bool on) { victoryEnabled_ = on; }
 

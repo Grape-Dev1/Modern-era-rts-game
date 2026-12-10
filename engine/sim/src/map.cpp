@@ -164,6 +164,10 @@ void Map::generateHeights() {
         generateHarborPoint();
         return;
     }
+    if (desc_.preset == MapPreset::Imported) {
+        loadField();
+        return;
+    }
     const std::int32_t vw = desc_.width + 1;
     const std::int32_t vh = desc_.height + 1;
     heights_.assign(static_cast<std::size_t>(vw * vh), Fixed{});
@@ -298,6 +302,16 @@ void Map::generateHarborPoint() {
             heights_[static_cast<std::size_t>(vy * vw + vx)] = h;
         }
     }
+}
+
+void Map::loadField() {
+    // Without its file the map is flat ground, so a missing file shows up as a mistake, not a crash.
+    const std::int32_t vw = desc_.width + 1, vh = desc_.height + 1;
+    heights_.assign(static_cast<std::size_t>(vw * vh), 5_fx);
+    const HeightField* f = desc_.field.get();
+    if (!f || f->width != desc_.width || f->height != desc_.height) return;
+    for (std::size_t i = 0; i < heights_.size() && i < f->heightsMm.size(); ++i)
+        heights_[i] = Fixed::fromRaw(static_cast<std::int64_t>(f->heightsMm[i]) * Fixed::kOne / 1000) + desc_.seaLevel;
 }
 
 void Map::computeCosts() {

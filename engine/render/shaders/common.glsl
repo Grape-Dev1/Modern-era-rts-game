@@ -36,6 +36,7 @@ float sunShadow(vec3 world, vec3 n) {
     vec4 clip = frame.lightViewProj * vec4(p, 1.0);
     vec3 s = clip.xyz / clip.w;
     vec2 uv = s.xy * 0.5 + 0.5;
+    if (s.z >= 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;  // outside the map
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) lit += texture(shadowMap, vec3(uv + vec2(x, y) * texel, s.z));

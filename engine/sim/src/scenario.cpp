@@ -59,18 +59,58 @@ FVec2 findBuildingSpot(const World& world, std::uint16_t kind, FVec2 near, std::
 
 namespace {
 
+// Where each team's headquarters goes. Two teams: opposite corners (the 1v1 maps are made for
+// that). Two alliances: one down the west edge, the other down the east edge. Anything else: a
+// ring around the middle.
+std::vector<FVec2> startPositions(const World& world, std::uint32_t teams) {
+    const Map& map = world.map();
+    const FVec2 size{map.worldWidth(), map.worldHeight()};
+    std::vector<FVec2> out(teams);
+    if (teams <= 2) {
+        out[0] = {size.x * 0.14_fx, size.y * 0.14_fx};
+        if (teams == 2) out[1] = {size.x * 0.86_fx, size.y * 0.86_fx};
+        return out;
+    }
+    std::vector<std::uint8_t> sides;
+    for (std::uint32_t t = 0; t < teams; ++t) {
+        const std::uint8_t a = world.alliance(static_cast<TeamId>(t));
+        if (std::find(sides.begin(), sides.end(), a) == sides.end()) sides.push_back(a);
+    }
+    if (sides.size() == 2) {
+        std::sort(sides.begin(), sides.end());
+        for (std::size_t side = 0; side < 2; ++side) {
+            std::vector<std::uint32_t> members;
+            for (std::uint32_t t = 0; t < teams; ++t)
+                if (world.alliance(static_cast<TeamId>(t)) == sides[side]) members.push_back(t);
+            for (std::size_t i = 0; i < members.size(); ++i) {
+                const Fixed y = Fixed::fromRatio(static_cast<std::int64_t>(2 * i + 1), static_cast<std::int64_t>(2 * members.size())) * 0.8_fx + 0.1_fx;
+                out[members[i]] = {size.x * (side == 0 ? 0.11_fx : 0.89_fx), size.y * y};
+            }
+        }
+        return out;
+    }
+    const Fixed ring[8][2] = {{0.12_fx, 0.5_fx}, {0.88_fx, 0.5_fx}, {0.5_fx, 0.12_fx}, {0.5_fx, 0.88_fx},
+                              {0.2_fx, 0.2_fx},  {0.8_fx, 0.8_fx},  {0.2_fx, 0.8_fx},  {0.8_fx, 0.2_fx}};
+    for (std::uint32_t t = 0; t < teams; ++t) out[t] = {size.x * ring[t % 8][0], size.y * ring[t % 8][1]};
+    return out;
+}
+
 void spawnSkirmish(World& world, const ScenarioDesc& desc) {
     const Map& map = world.map();
     const FVec2 size{map.worldWidth(), map.worldHeight()};
-    const FVec2 bases[2] = {{size.x * 0.14_fx, size.y * 0.14_fx}, {size.x * 0.86_fx, size.y * 0.86_fx}};
+    const std::uint32_t teams = std::min<std::uint32_t>(world.config().teams, World::kMaxTeams);
+    for (std::uint32_t t = 0; t < teams; ++t) world.setAlliance(static_cast<TeamId>(t), desc.alliances[t]);
+    const std::vector<FVec2> bases = startPositions(world, teams);
     Rng rng(desc.seed);
     world.setVictoryEnabled(true);
-    for (TeamId team = 0; team < 2; ++team) {
+    std::vector<FVec2> hqs;
+    for (TeamId team = 0; team < teams; ++team) {
         world.setNation(team, desc.nations[team]);
         if (desc.computerTeams & (1u << team)) world.addComputerPlayer(team, desc.difficulty);
         world.setSupply(team, kStartingSupply);
         FVec2 hq = findBuildingSpot(world, kHeadquarters, bases[team]);
         world.spawnBuilding(team, kHeadquarters, hq, true);
+        hqs.push_back(hq);
         // Starting squad between the HQ and the middle of the map.
         FVec2 toward = (size / 2_fx - hq).normalized();
         FVec2 rally = hq + toward * 30_fx;
@@ -80,15 +120,26 @@ void spawnSkirmish(World& world, const ScenarioDesc& desc) {
         const auto& squad = desc.nations[team] == Nation::Vantor ? vantor : varkov;
         for (std::uint16_t kind : squad) world.spawnUnit(makeUnit(team, randomPassable(map, rng, rally, 10_fx), kind, toward));
     }
-    // Supply points: two near each base, three in the contested middle (on Iron Valley and
-    // Harbor Point: at the fords).
-    const MapPreset preset = map.desc().preset;
-    const bool valley = preset == MapPreset::IronValley;
-    const bool harbor = preset == MapPreset::HarborPoint;
-    const Fixed a = valley ? 0.26_fx : harbor ? 0.39_fx : 0.32_fx;
-    const Fixed spots[7][2] = {{0.30_fx, 0.16_fx}, {0.16_fx, 0.30_fx}, {0.70_fx, 0.84_fx}, {0.84_fx, 0.70_fx},
-                               {0.50_fx, 0.50_fx}, {a, 1_fx - a}, {1_fx - a, a}};
-    for (const auto& sp : spots) world.spawnCapturePoint({size.x * sp[0], size.y * sp[1]});
+    if (teams <= 2) {
+        // Supply points: two near each base, three in the contested middle (on Iron Valley and
+        // Harbor Point: at the fords).
+        const MapPreset preset = map.desc().preset;
+        const bool valley = preset == MapPreset::IronValley;
+        const bool harbor = preset == MapPreset::HarborPoint;
+        const Fixed a = valley ? 0.26_fx : harbor ? 0.39_fx : 0.32_fx;
+        const Fixed spots[7][2] = {{0.30_fx, 0.16_fx}, {0.16_fx, 0.30_fx}, {0.70_fx, 0.84_fx}, {0.84_fx, 0.70_fx},
+                                   {0.50_fx, 0.50_fx}, {a, 1_fx - a}, {1_fx - a, a}};
+        for (const auto& sp : spots) world.spawnCapturePoint({size.x * sp[0], size.y * sp[1]});
+        return;
+    }
+    // Bigger matches: one point in front of each base, and a 3 x 3 grid in the middle.
+    for (const FVec2& hq : hqs) {
+        FVec2 toward = (size / 2_fx - hq).normalized();
+        world.spawnCapturePoint(randomPassable(map, rng, hq + toward * (size.x * 0.1_fx), 8_fx));
+    }
+    for (std::int32_t gy = 0; gy < 3; ++gy)
+        for (std::int32_t gx = 0; gx < 3; ++gx)
+            world.spawnCapturePoint(randomPassable(map, rng, {size.x * (0.32_fx + 0.18_fx * gx), size.y * (0.25_fx + 0.25_fx * gy)}, 8_fx));
 }
 
 // A small, fixed air (and sea) battle for looking at aircraft and boats end to end: team 0 has an

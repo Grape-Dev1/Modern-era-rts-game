@@ -61,7 +61,34 @@ bool commands(ByteReader& r, std::vector<sim::Command>& v) {
     return r.ok();
 }
 
-enum class Tag : std::uint8_t { Hello = 1, Welcome, Reject, Lobby, Start, Commands, Turn, Checksum, Desync, Bye };
+void setup(ByteWriter& w, const MatchSetup& s) {
+    sim::Replay header;  // the replay header already describes a whole match setup
+    header.world = s.world;
+    header.scenario = s.scenario;
+    const auto blob = header.serialize();
+    w.u32(static_cast<std::uint32_t>(blob.size()));
+    for (std::byte b : blob) w.u8(static_cast<std::uint8_t>(b));
+    w.u32(s.turnTicks);
+    w.u32(s.delayTurns);
+    slots(w, s.slots);
+}
+bool setup(ByteReader& r, MatchSetup& s) {
+    std::uint32_t n = r.u32();
+    if (n > 4096) return false;
+    std::vector<std::byte> blob(n);
+    for (auto& b : blob) b = static_cast<std::byte>(r.u8());
+    if (!r.ok()) return false;
+    auto header = sim::Replay::deserialize(blob);
+    if (!header) return false;
+    s.world = header->world;
+    s.scenario = header->scenario;
+    s.turnTicks = r.u32();
+    s.delayTurns = r.u32();
+    if (s.turnTicks == 0 || s.turnTicks > 20 || s.delayTurns > 100) return false;
+    return slots(r, s.slots);
+}
+
+enum class Tag : std::uint8_t { Hello = 1, Welcome, Reject, Lobby, Start, Commands, Turn, Checksum, Desync, Bye, Choose };
 
 }  // namespace
 
@@ -83,18 +110,11 @@ std::vector<std::byte> encode(const Message& m) {
                 str(w, v.reason);
             } else if constexpr (std::is_same_v<T, msg::Lobby>) {
                 w.u8(static_cast<std::uint8_t>(Tag::Lobby));
-                slots(w, v.slots);
+                setup(w, v.setup);
+                w.u8(v.you);
             } else if constexpr (std::is_same_v<T, msg::Start>) {
                 w.u8(static_cast<std::uint8_t>(Tag::Start));
-                sim::Replay setup;  // the replay header already describes a whole match setup
-                setup.world = v.setup.world;
-                setup.scenario = v.setup.scenario;
-                const auto blob = setup.serialize();
-                w.u32(static_cast<std::uint32_t>(blob.size()));
-                for (std::byte b : blob) w.u8(static_cast<std::uint8_t>(b));
-                w.u32(v.setup.turnTicks);
-                w.u32(v.setup.delayTurns);
-                slots(w, v.setup.slots);
+                setup(w, v.setup);
             } else if constexpr (std::is_same_v<T, msg::Commands>) {
                 w.u8(static_cast<std::uint8_t>(Tag::Commands));
                 w.u32(v.turn);
@@ -116,6 +136,10 @@ std::vector<std::byte> encode(const Message& m) {
                 w.u8(static_cast<std::uint8_t>(Tag::Bye));
                 w.u32(v.tick);
                 w.u64(v.finalChecksum);
+            } else if constexpr (std::is_same_v<T, msg::Choose>) {
+                w.u8(static_cast<std::uint8_t>(Tag::Choose));
+                w.u8(v.team);
+                w.u8(static_cast<std::uint8_t>(v.nation));
             }
         },
         m);
@@ -141,25 +165,14 @@ std::optional<Message> decode(std::span<const std::byte> bytes) {
         case Tag::Reject: out = msg::Reject{str(r)}; break;
         case Tag::Lobby: {
             msg::Lobby m;
-            if (!slots(r, m.slots)) return std::nullopt;
+            if (!setup(r, m.setup)) return std::nullopt;
+            m.you = r.u8();
             out = m;
             break;
         }
         case Tag::Start: {
             msg::Start m;
-            std::uint32_t n = r.u32();
-            if (n > 4096) return std::nullopt;
-            std::vector<std::byte> blob(n);
-            for (auto& b : blob) b = static_cast<std::byte>(r.u8());
-            if (!r.ok()) return std::nullopt;
-            auto setup = sim::Replay::deserialize(blob);
-            if (!setup) return std::nullopt;
-            m.setup.world = setup->world;
-            m.setup.scenario = setup->scenario;
-            m.setup.turnTicks = r.u32();
-            m.setup.delayTurns = r.u32();
-            if (m.setup.turnTicks == 0 || m.setup.turnTicks > 20 || m.setup.delayTurns > 100) return std::nullopt;
-            if (!slots(r, m.setup.slots)) return std::nullopt;
+            if (!setup(r, m.setup)) return std::nullopt;
             out = m;
             break;
         }
@@ -196,6 +209,15 @@ std::optional<Message> decode(std::span<const std::byte> bytes) {
             msg::Bye m;
             m.tick = r.u32();
             m.finalChecksum = r.u64();
+            out = m;
+            break;
+        }
+        case Tag::Choose: {
+            msg::Choose m;
+            m.team = r.u8();
+            std::uint8_t n = r.u8();
+            if (n >= sim::kNationCount) return std::nullopt;
+            m.nation = static_cast<sim::Nation>(n);
             out = m;
             break;
         }

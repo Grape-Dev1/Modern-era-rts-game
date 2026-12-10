@@ -46,20 +46,18 @@ glm::vec3 unitSize(std::uint16_t kind) {
 
 bool isInfantryKind(std::uint16_t kind) { return sim::unitDef(kind).infantry; }
 
-glm::vec4 unitColor(sim::TeamId team, std::uint16_t kind) {
-    // Team 0: olive/blue-grey. Team 1: desert tan/red. Shade by vehicle type.
-    static const glm::vec3 teams[2][3] = {
-        {{0.32f, 0.42f, 0.62f}, {0.26f, 0.36f, 0.55f}, {0.22f, 0.30f, 0.48f}},
-        {{0.70f, 0.33f, 0.26f}, {0.62f, 0.28f, 0.22f}, {0.55f, 0.24f, 0.20f}},
-    };
-    std::size_t shade = isInfantryKind(kind) ? 0 : (kind == sim::kIfv ? 1 : 2);
-    return glm::vec4(teams[team % 2][shade], 1.0f);
+// Team colours for "team_paint" model materials, one per player slot.
+glm::vec4 teamColor(sim::TeamId team) {
+    static const glm::vec3 colors[8] = {{0.16f, 0.36f, 0.90f}, {0.85f, 0.16f, 0.12f}, {0.15f, 0.65f, 0.25f}, {0.92f, 0.78f, 0.12f},
+                                        {0.10f, 0.75f, 0.80f}, {0.95f, 0.50f, 0.10f}, {0.60f, 0.25f, 0.80f}, {0.90f, 0.90f, 0.90f}};
+    return glm::vec4(colors[team % 8], 1.0f);
 }
 
-// Team colours for "team_paint" model materials (player slots 1 and 2 from the art style guide).
-glm::vec4 teamColor(sim::TeamId team) {
-    static const glm::vec3 colors[2] = {{0.16f, 0.36f, 0.90f}, {0.85f, 0.16f, 0.12f}};
-    return glm::vec4(colors[team % 2], 1.0f);
+glm::vec4 unitColor(sim::TeamId team, std::uint16_t kind) {
+    // The placeholder boxes: the team colour, muted, darker for heavier vehicles.
+    const float shade = isInfantryKind(kind) ? 0.75f : (kind == sim::kIfv ? 0.65f : 0.55f);
+    glm::vec4 c = teamColor(team);
+    return glm::vec4(glm::vec3(c) * shade + glm::vec3(0.12f), 1.0f);
 }
 
 // Models are authored at real size; infantry is drawn larger so soldiers stay readable from the
@@ -126,14 +124,9 @@ Game::Game(const GameOptions& options) : options_(options), window_("Modern Era 
         if (options.host) {
             netTransport_ = net::gnsListen(options.port, &error);
             if (netTransport_) {
-                net::MatchSetup base;
-                base.world.seed = options.seed;
-                base.world.map.seed = options.seed;
-                base.world.map.preset = options.map;
-                base.scenario.mode = sim::ScenarioMode::Skirmish;
-                base.scenario.seed = options.seed + 1;
-                base.scenario.difficulty = options.difficulty.value_or(sim::AiDifficulty::Normal);
-                session_ = net::Session::host(*netTransport_, me, base);
+                session_ = net::Session::host(*netTransport_, me, net::MatchSetup{});
+                configureLobby(options.map, options.map == sim::MapPreset::Imported ? 8 : 2,
+                               options.difficulty.value_or(sim::AiDifficulty::Normal));
             }
         } else {
             netTransport_ = net::gnsConnect(options.joinAddress, &error);
@@ -156,8 +149,18 @@ void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
     } else if (!options.battle) {
         // Team 1 is the computer; with --watch both sides are.
         scenario.computerTeams = options.noAi ? 0 : (options.watchAi ? 3 : 2);
-        scenario.nations = options.nations;
+        scenario.nations[0] = options.nations[0];
+        scenario.nations[1] = options.nations[1];
         scenario.difficulty = difficulty;
+        if (preset == sim::MapPreset::Imported) {
+            // The real-world map is a 4v4: we and three computer allies against four computer enemies.
+            config.teams = 8;
+            for (std::uint32_t t = 0; t < 8; ++t) {
+                scenario.alliances[t] = static_cast<std::uint8_t>(t < 4 ? 0 : 1);
+                scenario.nations[t] = options.nations[t < 4 ? 0 : 1];
+            }
+            scenario.computerTeams = options.noAi ? 0 : (options.watchAi ? 0xFF : 0xFE);
+        }
     }
     playback_.reset();
     const bool netMatch = session_ && session_->state() == net::Session::State::Running;
@@ -177,7 +180,10 @@ void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
         config.seed = options.seed;
         config.map.seed = options.seed;
         config.map.preset = options.battle ? sim::MapPreset::Random : preset;
+        if (config.map.preset == sim::MapPreset::Imported) config.map.name = sim::kImportedMaps[0].file;
     }
+    std::string mapError;
+    if (!sim::resolveMap(config.map, options.assetDir, &mapError)) throw std::runtime_error("map: " + mapError);
     world_ = std::make_unique<sim::World>(config);
     sim::spawnScenario(*world_, scenario);
     recorder_.reset();
@@ -201,7 +207,13 @@ void Game::startMatch(sim::AiDifficulty difficulty, sim::MapPreset preset) {
     terrain_.cellSize = map.cellSize().toFloat();
     terrain_.seaLevel = map.desc().seaLevel.toFloat();
     terrain_.heights.reserve(map.vertexHeights().size());
-    for (Fixed h : map.vertexHeights()) terrain_.heights.push_back(h.toFloat());
+    float top = terrain_.seaLevel;
+    for (Fixed h : map.vertexHeights()) {
+        terrain_.heights.push_back(h.toFloat());
+        top = std::max(top, h.toFloat());
+    }
+    // Hand-made maps keep their colour bands; tall real-world relief is squeezed into them.
+    if (top - terrain_.seaLevel > 22.0f) terrain_.colourHeightScale = 22.0f / (top - terrain_.seaLevel);
     renderer_->waitIdle();
     renderer_->setTerrain(terrain_);
 
@@ -244,17 +256,19 @@ void Game::buildMenu() {
     const char* nationNotes[2] = {"ARMOUR AND ARTILLERY", "AIR POWER AND PRECISION"};
     std::string vs = std::string("SKIRMISH: ") + nationNames[static_cast<int>(options_.nations[0])] + " VS " +
                      nationNames[static_cast<int>(options_.nations[1])];
+    if (menuMap_ == sim::MapPreset::Imported) vs = "4V4: YOU AND 3 COMPUTER ALLIES VS 4 COMPUTERS";
     hud.text(lo + glm::vec2(26, 62), vs, 1.5f, dim);
 
     hud.text(lo + glm::vec2(24, 96), "MAP", 2.0f, fg);
-    const char* maps[3] = {"IRON VALLEY", "HARBOR POINT", "RANDOM HILLS"};
-    const sim::MapPreset presets[3] = {sim::MapPreset::IronValley, sim::MapPreset::HarborPoint, sim::MapPreset::Random};
-    for (int i = 0; i < 3; ++i) {
-        glm::vec2 blo = lo + glm::vec2(24 + i * 170, 120);
+    const char* maps[4] = {"IRON VALLEY", "HARBOR POINT", "RANDOM HILLS", "FULDA GAP 4V4"};
+    const sim::MapPreset presets[4] = {sim::MapPreset::IronValley, sim::MapPreset::HarborPoint, sim::MapPreset::Random,
+                                       sim::MapPreset::Imported};
+    for (int i = 0; i < 4; ++i) {
+        glm::vec2 blo = lo + glm::vec2(24 + i * 129, 120);
         bool on = menuMap_ == presets[i];
-        hud.rect(blo, blo + glm::vec2(164, 34), on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : glm::vec4{0.12f, 0.14f, 0.12f, 0.9f});
-        hud.text(blo + glm::vec2(10, 10), maps[i], 2.0f, on ? fg : dim);
-        buttons_.push_back({blo, blo + glm::vec2(164, 34), HudButton::Action::MenuMap, static_cast<std::uint16_t>(presets[i]), true});
+        hud.rect(blo, blo + glm::vec2(125, 34), on ? glm::vec4{0.3f, 0.45f, 0.25f, 0.95f} : glm::vec4{0.12f, 0.14f, 0.12f, 0.9f});
+        hud.text(blo + glm::vec2(7, 12), maps[i], 1.25f, on ? fg : dim);
+        buttons_.push_back({blo, blo + glm::vec2(125, 34), HudButton::Action::MenuMap, static_cast<std::uint16_t>(presets[i]), true});
     }
 
     // Nations: you (left column of the pair) and the computer.
@@ -305,7 +319,8 @@ void Game::stepSimulation() {
 void Game::updateNetwork() {
     session_->update();
     using State = net::Session::State;
-    if (session_->role() == net::Session::Role::Host && session_->state() == State::Lobby && session_->players().size() >= 2) {
+    // Scripted runs (--frames) start as soon as someone joins; people press START in the lobby.
+    if (options_.frames > 0 && session_->role() == net::Session::Role::Host && session_->state() == State::Lobby && session_->players().size() >= 2) {
         RTS_INFO("network: {} joined, starting", session_->players()[1].name);
         session_->start();
     }
@@ -323,6 +338,149 @@ void Game::updateNetwork() {
     if (!netWaiting_ && world_->winner() != sim::World::kNoWinner) session_->finish(*world_);
 }
 
+void Game::configureLobby(sim::MapPreset preset, std::uint32_t teams, sim::AiDifficulty difficulty) {
+    sim::WorldConfig world;
+    world.seed = options_.seed;
+    world.map.seed = options_.seed;
+    world.map.preset = preset;
+    if (preset == sim::MapPreset::Imported) world.map.name = sim::kImportedMaps[0].file;
+    world.teams = std::clamp<std::uint32_t>(teams, 2, sim::World::kMaxTeams);
+    sim::ScenarioDesc scenario;
+    scenario.mode = sim::ScenarioMode::Skirmish;
+    scenario.seed = options_.seed + 1;
+    scenario.difficulty = difficulty;
+    for (std::uint32_t t = 0; t < sim::World::kMaxTeams; ++t) {
+        // Two sides: the first half of the teams against the second half.
+        scenario.alliances[t] = static_cast<std::uint8_t>(t < world.teams / 2 ? 0 : 1);
+        scenario.nations[t] = options_.nations[t < world.teams / 2 ? 0 : 1];
+    }
+    // Fill in the map's size and hash now, so a player with a different file is caught.
+    std::string error;
+    if (!sim::resolveMap(world.map, options_.assetDir, &error)) {
+        RTS_WARN("lobby: {}", error);
+        return;
+    }
+    world.map.field.reset();  // the setup travels without the heights; each player loads their own
+    session_->configure(world, scenario);
+}
+
+void Game::buildLobby() {
+    Hud hud(overlay_);
+    glm::vec2 vp = renderer_->viewportSize();
+    glm::vec2 mouse{input_.mouseX, input_.mouseY};
+    hud.rect({0, 0}, vp, {0.0f, 0.0f, 0.0f, 0.35f});
+    const glm::vec2 size{620, 560};
+    const glm::vec2 lo = vp * 0.5f - size * 0.5f;
+    hud.rect(lo, lo + size, {0.05f, 0.06f, 0.05f, 0.92f});
+    hud.frame(lo, lo + size, {0.55f, 0.65f, 0.45f, 1.0f}, 2.0f);
+    const glm::vec4 fg{0.93f, 0.95f, 0.86f, 1.0f}, dim{0.7f, 0.74f, 0.66f, 1.0f};
+    const glm::vec4 on{0.3f, 0.45f, 0.25f, 0.95f}, off{0.12f, 0.14f, 0.12f, 0.9f};
+    const bool host = session_->role() == net::Session::Role::Host;
+    const net::MatchSetup& s = session_->setup();
+    const auto& players = session_->players();
+    const std::size_t me = session_->localSlot();
+    const std::uint8_t myTeam = session_->localTeam();
+    const sim::Nation myNation = me < players.size() ? players[me].nation : options_.nations[0];
+
+    hud.text(lo + glm::vec2(24, 22), "ONLINE MATCH", 4.0f, fg);
+    std::string sub = host ? "HOSTING ON PORT " + std::to_string(options_.port) + ". FRIENDS JOIN WITH --join YOUR-IP-ADDRESS"
+                           : "IN " + (players.empty() ? std::string("THE HOST") : players[0].name) + "'S LOBBY";
+    for (char& ch : sub) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    hud.text(lo + glm::vec2(26, 62), sub, 1.25f, dim);
+
+    // Map and match size: the host picks, everyone sees.
+    float y = 88;
+    hud.text(lo + glm::vec2(24, y), "MAP", 2.0f, fg);
+    const char* maps[4] = {"IRON VALLEY", "HARBOR POINT", "RANDOM HILLS", "FULDA GAP"};
+    const sim::MapPreset presets[4] = {sim::MapPreset::IronValley, sim::MapPreset::HarborPoint, sim::MapPreset::Random, sim::MapPreset::Imported};
+    for (int i = 0; i < 4; ++i) {
+        glm::vec2 blo = lo + glm::vec2(24 + i * 144, y + 22);
+        const bool sel = s.world.map.preset == presets[i];
+        hud.rect(blo, blo + glm::vec2(138, 30), sel ? on : off);
+        hud.text(blo + glm::vec2(8, 10), maps[i], 1.5f, sel ? fg : dim);
+        if (host) buttons_.push_back({blo, blo + glm::vec2(138, 30), HudButton::Action::LobbyMap, static_cast<std::uint16_t>(presets[i]), true});
+    }
+    y += 64;
+    hud.text(lo + glm::vec2(24, y + 8), "SIZE", 2.0f, fg);
+    for (std::uint32_t n = 1; n <= 4; ++n) {
+        glm::vec2 blo = lo + glm::vec2(110 + (n - 1) * 70, y);
+        const bool sel = s.world.teams == n * 2;
+        hud.rect(blo, blo + glm::vec2(64, 30), sel ? on : off);
+        const std::string label = std::to_string(n) + "V" + std::to_string(n);
+        hud.text(blo + glm::vec2(10, 9), label, 2.0f, sel ? fg : dim);
+        if (host) buttons_.push_back({blo, blo + glm::vec2(64, 30), HudButton::Action::LobbySize, static_cast<std::uint16_t>(n * 2), true});
+    }
+    const char* levels[4] = {"EASY", "NORMAL", "HARD", "BRUTAL"};
+    hud.text(lo + glm::vec2(380, y - 6), "COMPUTER PLAYERS", 1.25f, dim);
+    for (int i = 0; i < 4; ++i) {
+        glm::vec2 blo = lo + glm::vec2(380 + i * 54, y + 8);
+        const bool sel = static_cast<int>(s.scenario.difficulty) == i + 1;
+        hud.rect(blo, blo + glm::vec2(50, 22), sel ? on : off);
+        hud.text(blo + glm::vec2(4, 7), levels[i], 1.0f, sel ? fg : dim);
+        if (host) buttons_.push_back({blo, blo + glm::vec2(50, 22), HudButton::Action::LobbyDifficulty, static_cast<std::uint16_t>(i + 1), true});
+    }
+
+    // The two sides, one row per team. Click a computer's row to take its place.
+    y += 50;
+    const char* sideNames[2] = {"SIDE A (WEST)", "SIDE B (EAST)"};
+    const char* nationShort[2] = {"VARKOV", "VANTOR"};
+    int rowOnSide[2] = {0, 0};
+    for (int side = 0; side < 2; ++side) hud.text(lo + glm::vec2(24 + side * 290, y), sideNames[side], 2.0f, fg);
+    for (std::uint32_t t = 0; t < s.world.teams; ++t) {
+        const int side = s.scenario.alliances[t] == 0 ? 0 : 1;
+        glm::vec2 blo = lo + glm::vec2(24 + side * 290, y + 24 + static_cast<float>(rowOnSide[side]++) * 40);
+        const net::PlayerSlot* who = nullptr;
+        for (const auto& p : players)
+            if (p.team == t) who = &p;
+        const bool mine = t == myTeam;
+        hud.rect(blo, blo + glm::vec2(282, 34), mine ? on : (who ? glm::vec4{0.18f, 0.22f, 0.2f, 0.95f} : off));
+        std::string name = who ? who->name : "COMPUTER";
+        for (char& ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        if (name.size() > 18) name.resize(18);
+        hud.text(blo + glm::vec2(8, 6), name, 1.75f, who ? fg : dim);
+        const sim::Nation n = who ? who->nation : s.scenario.nations[t];
+        hud.text(blo + glm::vec2(8, 22), nationShort[static_cast<int>(n) % 2], 1.0f, dim);
+        if (!who) {
+            hud.text(blo + glm::vec2(170, 22), "CLICK TO PLAY HERE", 1.0f, dim);
+            buttons_.push_back({blo, blo + glm::vec2(282, 34), HudButton::Action::LobbyTeam, static_cast<std::uint16_t>(t), true});
+        }
+    }
+    y += 24 + 40.0f * static_cast<float>(std::max(rowOnSide[0], rowOnSide[1])) + 10;
+
+    // Your nation, or watch.
+    hud.text(lo + glm::vec2(24, y + 8), "YOU PLAY", 2.0f, fg);
+    const char* nationNames[2] = {"VARKOV UNION", "VANTOR ALLIANCE"};
+    for (int n = 0; n < 2; ++n) {
+        glm::vec2 blo = lo + glm::vec2(150 + n * 160, y);
+        const bool sel = myTeam != net::kSpectator && static_cast<int>(myNation) == n;
+        hud.rect(blo, blo + glm::vec2(154, 30), sel ? on : off);
+        hud.text(blo + glm::vec2(8, 10), nationNames[n], 1.5f, sel ? fg : dim);
+        buttons_.push_back({blo, blo + glm::vec2(154, 30), HudButton::Action::LobbyNation, static_cast<std::uint16_t>(n), true});
+    }
+    glm::vec2 wlo = lo + glm::vec2(474, y);
+    const bool watching = myTeam == net::kSpectator;
+    hud.rect(wlo, wlo + glm::vec2(122, 30), watching ? on : off);
+    hud.text(wlo + glm::vec2(30, 10), "WATCH", 1.5f, watching ? fg : dim);
+    buttons_.push_back({wlo, wlo + glm::vec2(122, 30), HudButton::Action::LobbyTeam, net::kSpectator, true});
+
+    // Watchers (more people than teams, or by choice).
+    std::string watchers;
+    for (const auto& p : players)
+        if (p.team == net::kSpectator) watchers += (watchers.empty() ? "" : ", ") + p.name;
+    y += 40;
+    if (!watchers.empty()) {
+        for (char& ch : watchers) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        hud.text(lo + glm::vec2(24, y), "WATCHING: " + watchers, 1.25f, dim);
+    }
+    const glm::vec2 slo = lo + glm::vec2(24, size.y - 70);
+    if (host) {
+        hud.button(slo, {572, 46}, "START MATCH", std::to_string(players.size()) + " PLAYER(S), EMPTY PLACES ARE PLAYED BY THE COMPUTER", mouse, true);
+        buttons_.push_back({slo, slo + glm::vec2(572, 46), HudButton::Action::LobbyStart, 0, true});
+    } else {
+        hud.text(slo + glm::vec2(0, 16), "WAITING FOR THE HOST TO START THE MATCH", 2.0f, dim);
+    }
+}
+
 void Game::buildNetworkStatus() {
     Hud hud(overlay_);
     glm::vec2 vp = renderer_->viewportSize();
@@ -332,12 +490,8 @@ void Game::buildNetworkStatus() {
         line = netMessage_;
         for (char& ch : line) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     } else if (netWaiting_) {
-        if (session_->role() == net::Session::Role::Host) {
-            line = "WAITING FOR A PLAYER TO JOIN ON PORT " + std::to_string(options_.port);
-            sub = "THEY START THE GAME WITH  --join YOUR-IP-ADDRESS";
-        } else {
-            line = session_->state() == net::Session::State::Joining ? "CONNECTING TO " + options_.joinAddress : "JOINED - WAITING FOR THE HOST TO START";
-        }
+        if (session_->state() != net::Session::State::Joining) return;  // the lobby panel shows instead
+        line = "CONNECTING TO " + options_.joinAddress;
     } else if (netStall_ > 0.5f) {
         line = "WAITING FOR THE OTHER PLAYER...";
     }
@@ -1018,13 +1172,14 @@ void Game::buildHud() {
     // ---- Victory / defeat banner.
     sim::TeamId winner = world_->winner();
     if (winner != sim::World::kNoWinner) {
-        const char* msg = winner == kLocalPlayer ? "VICTORY" : "DEFEAT";
-        glm::vec4 col = winner == kLocalPlayer ? glm::vec4{0.5f, 1.0f, 0.5f, 1.0f} : glm::vec4{1.0f, 0.4f, 0.35f, 1.0f};
+        const bool weWon = world_->won(kLocalPlayer);
+        const char* msg = weWon ? "VICTORY" : "DEFEAT";
+        glm::vec4 col = weWon ? glm::vec4{0.5f, 1.0f, 0.5f, 1.0f} : glm::vec4{1.0f, 0.4f, 0.35f, 1.0f};
         float w = Hud::textWidth(msg, 8.0f);
         glm::vec2 c = vp * 0.5f;
         hud.rect({0, c.y - 60}, {vp.x, c.y + 60}, {0, 0, 0, 0.55f});
         hud.text({c.x - w / 2, c.y - 40}, msg, 8.0f, col);
-        const char* sub = winner == kLocalPlayer ? "THE ENEMY HEADQUARTERS IS DESTROYED" : "YOUR HEADQUARTERS IS DESTROYED";
+        const char* sub = weWon ? "THE ENEMY HEADQUARTERS IS DESTROYED" : "YOUR HEADQUARTERS IS DESTROYED";
         hud.text({c.x - Hud::textWidth(sub, 2.0f) / 2, c.y + 24}, sub, 2.0f, fg);
     }
 }
@@ -1293,6 +1448,32 @@ void Game::handleHudClick() {
                 options_.watchAi = false;
                 startMatch(sim::AiDifficulty::Normal, menuMap_);  // preview the chosen map
                 break;
+            case HudButton::Action::LobbyMap: {
+                const auto preset = static_cast<sim::MapPreset>(b.kind);
+                const auto& w = session_->setup().world;
+                // The real-world map is made for 4v4; the others start as 1v1.
+                configureLobby(preset, preset == sim::MapPreset::Imported ? 8 : (w.map.preset == sim::MapPreset::Imported ? 2 : w.teams),
+                               session_->setup().scenario.difficulty);
+                break;
+            }
+            case HudButton::Action::LobbySize:
+                configureLobby(session_->setup().world.map.preset, b.kind, session_->setup().scenario.difficulty);
+                break;
+            case HudButton::Action::LobbyDifficulty:
+                configureLobby(session_->setup().world.map.preset, session_->setup().world.teams, static_cast<sim::AiDifficulty>(b.kind));
+                break;
+            case HudButton::Action::LobbyTeam: {
+                const auto& ps = session_->players();
+                const sim::Nation n = session_->localSlot() < ps.size() ? ps[session_->localSlot()].nation : options_.nations[0];
+                session_->choose(static_cast<std::uint8_t>(b.kind), n);
+                break;
+            }
+            case HudButton::Action::LobbyNation: {
+                const std::uint8_t team = session_->localTeam();
+                session_->choose(team, static_cast<sim::Nation>(b.kind));
+                break;
+            }
+            case HudButton::Action::LobbyStart: session_->start(); break;
             case HudButton::Action::MenuNation:
                 options_.nations[b.kind / 16 % 2] = static_cast<sim::Nation>(b.kind % 16);
                 options_.watchAi = false;
@@ -1324,7 +1505,7 @@ void Game::buildFrame(float alpha) {
         if (reg.all_of<sim::Building>(e)) continue;  // drawn by buildBuildings
         const auto& tr = view.get<const sim::Transform>(e);
         sim::TeamId team = view.get<const sim::Owner>(e).team;
-        ++armyCount_[team % 2];
+        ++armyCount_[world_->allied(team, kLocalPlayer) ? 0 : 1];  // our side, everyone else
         if (team != kLocalPlayer && !fog.visible(kLocalPlayer, map.cellOf(tr.pos))) continue;
         float x = tr.prevPos.x.toFloat() + (tr.pos.x.toFloat() - tr.prevPos.x.toFloat()) * alpha;
         float z = tr.prevPos.y.toFloat() + (tr.pos.y.toFloat() - tr.prevPos.y.toFloat()) * alpha;
@@ -1384,6 +1565,10 @@ void Game::buildFrame(float alpha) {
     }
     if (menu_) {
         buildMenu();
+        return;
+    }
+    if (netWaiting_ && session_->state() == net::Session::State::Lobby) {
+        buildLobby();
         return;
     }
     buildHud();

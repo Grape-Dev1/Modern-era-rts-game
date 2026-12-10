@@ -3,6 +3,8 @@
 // Terrain used by the simulation: heights, passability and movement cost per layer.
 
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "rts/core/fixed.hpp"
@@ -22,6 +24,16 @@ enum class MapPreset : std::uint8_t {
     Random = 0,      // rolling noise terrain from the seed
     IronValley = 1,  // the M2 test map: two bases split by a river with three fords
     HarborPoint = 2, // coastal map: two seas with islands, a harbour by each base, a river mouth at each end
+    Imported = 3,    // heights from a map file (real-world terrain), named by MapDesc::name
+};
+
+// Heights read from a map file (assets/maps/<name>.rtsmap), in millimetres at the cell corners.
+struct HeightField {
+    std::int32_t width = 0;   // cells
+    std::int32_t height = 0;  // cells
+    std::int32_t cellSizeMm = 4000;
+    std::vector<std::int32_t> heightsMm;  // (width + 1) * (height + 1), row 0 is the southern edge
+    std::uint64_t hash = 0;               // of the file contents, so every player has the same map
 };
 
 struct MapDesc {
@@ -31,7 +43,24 @@ struct MapDesc {
     std::uint64_t seed = 1;
     Fixed seaLevel = 0_fx;
     MapPreset preset = MapPreset::Random;
+    // Imported maps only: the file's name (without folder or extension), its hash, and the
+    // heights themselves once loaded with resolveMap().
+    std::string name;
+    std::uint64_t fieldHash = 0;
+    std::shared_ptr<const HeightField> field;
 };
+
+// Loads an .rtsmap file. Returns null with a reason on failure.
+std::shared_ptr<const HeightField> loadHeightField(const std::string& path, std::string* error = nullptr);
+// For an imported map, loads assets/maps/<name>.rtsmap into `desc` (size, cell size, heights) and
+// checks its hash against desc.fieldHash when that is set. Other maps need nothing and succeed.
+bool resolveMap(MapDesc& desc, const std::string& assetDir, std::string* error = nullptr);
+// The real-world maps that ship with the game: file name and the name shown to players.
+struct ImportedMapInfo {
+    const char* file;
+    const char* title;
+};
+inline constexpr ImportedMapInfo kImportedMaps[] = {{"fulda_gap", "FULDA GAP"}};
 
 // What stands on a cell, for cover and for drawing it.
 enum class Feature : std::uint8_t { None = 0, Scrub = 1, Woods = 2, Crater = 3, Wreck = 4 };
@@ -87,6 +116,7 @@ private:
     void generateHeights();
     void generateIronValley();
     void generateHarborPoint();
+    void loadField();
     void computeCosts();
     void generateCover();
 

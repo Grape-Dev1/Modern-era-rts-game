@@ -35,6 +35,7 @@ struct TerrainData {
     std::int32_t height = 0;
     float cellSize = 4.0f;
     float seaLevel = 0.0f;
+    float colourHeightScale = 1.0f;  // squeezes tall real-world relief into the colour bands (grass, forest, dirt)
     std::vector<float> heights;
 };
 

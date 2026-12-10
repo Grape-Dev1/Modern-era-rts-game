@@ -257,17 +257,24 @@ void World::captureSystem() {
                     if (u.armor != ArmorClass::Infantry || !registry_.valid(u.e)) continue;
                     if ((u.pos - at).lengthSq() <= kCaptureRadius * kCaptureRadius) ++present[u.team % kMaxTeams];
                 }
+        // Allies capture together: count soldiers per alliance. The point goes to the ally with
+        // the most soldiers on it (the lowest team number on a tie).
         TeamId only = CapturePoint::kNeutral;
-        std::int32_t teamsHere = 0;
+        std::int32_t alliancesHere = 0, together = 0;
+        std::uint32_t seen = 0;  // bit per alliance
         for (std::uint32_t t = 0; t < kMaxTeams; ++t) {
-            if (present[t] > 0) {
-                ++teamsHere;
-                only = static_cast<TeamId>(t);
-            }
+            if (present[t] == 0) continue;
+            const std::uint32_t bit = 1u << (alliance(static_cast<TeamId>(t)) % 32);
+            if (!(seen & bit)) ++alliancesHere;
+            seen |= bit;
         }
-        if (teamsHere != 1) continue;  // empty or contested: nothing changes
-        const std::int32_t rate = std::min(present[only], kCaptureRateCap);
-        if (cp.owner == only) {
+        if (alliancesHere != 1) continue;  // empty or contested: nothing changes
+        for (std::uint32_t t = 0; t < kMaxTeams; ++t) {
+            together += present[t];
+            if (present[t] > 0 && (only == CapturePoint::kNeutral || present[t] > present[only])) only = static_cast<TeamId>(t);
+        }
+        const std::int32_t rate = std::min(together, kCaptureRateCap);
+        if (cp.owner != CapturePoint::kNeutral && allied(cp.owner, only)) {
             cp.progress = std::min(CapturePoint::kFull, cp.progress + rate);
         } else if (cp.owner != CapturePoint::kNeutral) {
             // Take it off the enemy first: it becomes neutral at zero.
@@ -277,7 +284,7 @@ void World::captureSystem() {
                 cp.capturer = only;
                 cp.progress = 0;
             }
-        } else if (cp.capturer == only || cp.progress == 0) {
+        } else if ((cp.capturer != CapturePoint::kNeutral && allied(cp.capturer, only)) || cp.progress == 0) {
             cp.capturer = only;
             cp.progress += rate;
             if (cp.progress >= CapturePoint::kFull) {
@@ -314,16 +321,17 @@ void World::economySystem() {
     }
 
     if (!victoryEnabled_ || winner_ != kNoWinner) return;
-    std::uint32_t standing = 0;
+    // An alliance is still in the match while any of its teams has a headquarters.
+    std::uint32_t standing = 0;  // bit per alliance
     TeamId last = kNoWinner;
     for (std::uint32_t t = 0; t < config_.teams && t < kMaxTeams; ++t) {
         if (!hasHq[t]) players_[t].defeated = true;
         if (!players_[t].defeated) {
-            ++standing;
-            last = static_cast<TeamId>(t);
+            standing |= 1u << (players_[t].alliance % 32);
+            last = players_[t].alliance;
         }
     }
-    if (standing <= 1) winner_ = last;
+    if ((standing & (standing - 1)) == 0) winner_ = last;  // one alliance left (or none)
 }
 
 }  // namespace rts::sim

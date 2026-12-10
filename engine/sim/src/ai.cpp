@@ -138,6 +138,7 @@ void World::think(AiBrain& brain) {
     FVec2 enemyHq;
     bool enemyHqKnown = false;
     std::vector<Mine> buildings;
+    std::vector<FVec2> enemyHqs;
     std::uint32_t barracks = 0, factories = 0, helipads = 0, airfields = 0, docks = 0;
     const Nation nation = me.nation;
     bool barracksReady = false;
@@ -146,10 +147,7 @@ void World::think(AiBrain& brain) {
         const std::uint16_t kind = registry_.get<const UnitKind>(e).id;
         const FVec2 pos = registry_.get<const Transform>(e).pos;
         if (owner != team) {
-            if (kind == kHeadquarters && !enemyHqKnown) {
-                enemyHq = pos;
-                enemyHqKnown = true;
-            }
+            if (kind == kHeadquarters && hostile(owner, team)) enemyHqs.push_back(pos);
             continue;
         }
         if (kind == kHeadquarters) {
@@ -167,6 +165,11 @@ void World::think(AiBrain& brain) {
         buildings.push_back({e, idOf(e), kind, pos, false});
     }
     if (hq == entt::null) return;
+    // With several enemies, go for the nearest headquarters.
+    for (const FVec2& p : enemyHqs) {
+        if (!enemyHqKnown || (p - hqPos).lengthSq() < (enemyHq - hqPos).lengthSq()) enemyHq = p;
+        enemyHqKnown = true;
+    }
 
     std::vector<Mine> units;
     std::array<std::int32_t, kUnitKindCount> count{};
@@ -248,7 +251,7 @@ void World::think(AiBrain& brain) {
     // Has the enemy been seen flying?
     bool enemyAir = false;
     for (const Combatant& c : combatants_)
-        if (c.team != team && c.air && fog_.visible(team, map_.cellOf(c.pos))) enemyAir = true;
+        if (hostile(c.team, team) && c.air && fog_.visible(team, map_.cellOf(c.pos))) enemyAir = true;
     brain.seenAir = brain.seenAir || enemyAir;
 
     // ---- 2. Train: fill the most under-represented kind each building can make.
@@ -331,7 +334,7 @@ void World::think(AiBrain& brain) {
     std::optional<FVec2> intruder;
     Fixed intruderD2 = Fixed::max();
     for (const Combatant& c : combatants_) {
-        if (c.team == team || !fog_.visible(team, map_.cellOf(c.pos))) continue;
+        if (!hostile(c.team, team) || !fog_.visible(team, map_.cellOf(c.pos))) continue;
         for (const Mine& b : buildings) {
             Fixed d2 = (c.pos - b.pos).lengthSq();
             if (d2 < defendRange * defendRange && d2 < intruderD2) {
@@ -360,6 +363,7 @@ void World::think(AiBrain& brain) {
         Fixed d2;
     };
     std::vector<Point> points;
+    auto ours = [&](TeamId owner) { return owner != CapturePoint::kNeutral && allied(owner, team); };
     for (auto e : registry_.view<const CapturePoint, const Transform>()) {
         FVec2 p = registry_.get<const Transform>(e).pos;
         points.push_back({p, registry_.get<const CapturePoint>(e).owner, (p - hqPos).lengthSq()});
@@ -367,7 +371,7 @@ void World::think(AiBrain& brain) {
     std::stable_sort(points.begin(), points.end(), [](const Point& a, const Point& b) { return a.d2 < b.d2; });
     std::uint32_t squadsSent = 0;
     for (const Point& p : points) {
-        if (p.owner == team || squadsSent >= tune.captureSquads) continue;
+        if (ours(p.owner) || squadsSent >= tune.captureSquads) continue;
         // Someone already there or heading there?
         bool covered = false;
         for (std::size_t i = 0; i < units.size() && !covered; ++i) {
@@ -399,7 +403,7 @@ void World::think(AiBrain& brain) {
         // Nearest enemy-held point first; once the map is ours (or after a few waves on Hard), the HQ.
         std::optional<FVec2> target;
         for (const Point& p : points) {
-            if (p.owner != team && p.owner != CapturePoint::kNeutral) {
+            if (!ours(p.owner) && p.owner != CapturePoint::kNeutral) {
                 target = p.pos;
                 break;
             }
@@ -408,7 +412,7 @@ void World::think(AiBrain& brain) {
         if ((!target || goForHq) && enemyHqKnown) target = enemyHq;
         if (!target) {
             for (const Point& p : points)
-                if (p.owner != team) {
+                if (!ours(p.owner)) {
                     target = p.pos;
                     break;
                 }
@@ -460,7 +464,7 @@ void World::think(AiBrain& brain) {
         };
         std::optional<FVec2> goal;
         for (const Point& p : points) {
-            if (p.owner == team) continue;
+            if (ours(p.owner)) continue;
             goal = nearestWet(p.pos, 100_fx);
             if (goal) break;
         }
@@ -483,7 +487,7 @@ void World::think(AiBrain& brain) {
         std::int32_t bestCount = 0;
         std::int32_t examined = 0;
         for (const Combatant& c : combatants_) {
-            if (c.team == team || !fog_.visible(team, map_.cellOf(c.pos))) continue;
+            if (!hostile(c.team, team) || !fog_.visible(team, map_.cellOf(c.pos))) continue;
             Fixed d2 = (c.pos - u.pos).lengthSq();
             if (d2 > gun.range * gun.range || d2 < gun.minRange * gun.minRange) continue;
             if (++examined > 40) break;
