@@ -12,6 +12,7 @@ add_executable(rts_tests
     test_ai.cpp
     test_assets.cpp
     test_net.cpp
+    test_teams.cpp
 )
 target_link_libraries(rts_tests PRIVATE rts::sim rts::net rts::assets doctest::doctest)
 target_compile_definitions(rts_tests PRIVATE RTS_ASSET_DIR="${PROJECT_SOURCE_DIR}/assets")

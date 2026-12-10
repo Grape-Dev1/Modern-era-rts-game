@@ -529,12 +529,15 @@ struct Renderer::Impl {
         float radius = std::clamp(height * 2.4f, 90.0f, 1400.0f);
         // Snap the centre to whole shadow-map texels so shadows don't crawl while the camera pans.
         float texel = 2.0f * radius / static_cast<float>(kShadowMapSize);
-        glm::vec3 eye = centre + sunDir * 2000.0f;
+        // The depth range must cover the whole shadowed square even with a low sun, or ground past the
+        // far plane reads as shadowed (large maps showed dark wedges).
+        const float eyeDist = 2.0f * radius + 1000.0f;
+        glm::vec3 eye = centre + sunDir * eyeDist;
         glm::mat4 view = glm::lookAt(eye, centre, glm::vec3(0, 1, 0));
         glm::vec4 c = view * glm::vec4(centre, 1.0f);
         glm::vec2 snapped = glm::floor(glm::vec2(c) / texel) * texel;
         view = glm::translate(glm::mat4(1.0f), glm::vec3(glm::vec2(c) - snapped, 0.0f)) * view;
-        glm::mat4 proj = glm::orthoRH_ZO(-radius, radius, -radius, radius, 1500.0f, 2600.0f);
+        glm::mat4 proj = glm::orthoRH_ZO(-radius, radius, -radius, radius, 100.0f, 2.0f * eyeDist);
         u.lightViewProj = proj * view;
         u.shadowParams = {1.0f / static_cast<float>(kShadowMapSize), 1.0f, radius, 0.0f};
         u.shadowCenter = {centre.x, centre.y, centre.z, 0.0f};
@@ -1047,7 +1050,7 @@ struct Renderer::Impl {
                 float dz = (H(x, y + 1) - H(x, y - 1)) / (2.0f * t.cellSize);
                 glm::vec3 n = glm::normalize(glm::vec3(-dx, 1.0f, -dz));
                 float slope = std::sqrt(dx * dx + dz * dz);
-                verts.push_back({{static_cast<float>(x) * t.cellSize, h, static_cast<float>(y) * t.cellSize}, n, terrainColor(h, slope, t.seaLevel)});
+                verts.push_back({{static_cast<float>(x) * t.cellSize, h, static_cast<float>(y) * t.cellSize}, n, terrainColor(t.seaLevel + (h - t.seaLevel) * t.colourHeightScale, slope, t.seaLevel)});
             }
         }
         std::vector<std::uint32_t> idx;

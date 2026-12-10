@@ -98,6 +98,8 @@ private:
     // Network play: read the network, start the match when everyone is in, report desyncs.
     void updateNetwork();
     void buildNetworkStatus();
+    void buildLobby();
+    void configureLobby(sim::MapPreset preset, std::uint32_t teams, sim::AiDifficulty difficulty);
     bool online() const { return session_ != nullptr; }
 
     GameOptions options_;
@@ -151,7 +153,8 @@ private:
     // HUD buttons from the last drawn frame, for click handling.
     struct HudButton {
         glm::vec2 lo, hi;
-        enum class Action : std::uint8_t { Build, Train, Cancel, Autonomy, MenuMap, MenuStart, MenuWatch, MenuNation } action;
+        enum class Action : std::uint8_t { Build, Train, Cancel, Autonomy, MenuMap, MenuStart, MenuWatch, MenuNation,
+                                            LobbyMap, LobbySize, LobbyDifficulty, LobbyTeam, LobbyNation, LobbyStart } action;
         std::uint16_t kind = 0;
         bool enabled = true;
     };

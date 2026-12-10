@@ -25,7 +25,10 @@ struct ScenarioDesc {
     ScenarioMode mode = ScenarioMode::Battle;
     std::uint8_t computerTeams = 0;  // Skirmish: bit per team played by the computer
     AiDifficulty difficulty = AiDifficulty::Normal;
-    std::array<Nation, 2> nations{Nation::Varkov, Nation::Varkov};  // Skirmish: team 0, team 1
+    std::array<Nation, World::kMaxTeams> nations{};  // Skirmish: per team (Varkov unless set)
+    // Skirmish: which side each team is on. Teams with the same number are allies. The default
+    // (every team its own number) is a free-for-all.
+    std::array<std::uint8_t, World::kMaxTeams> alliances{0, 1, 2, 3, 4, 5, 6, 7};
 };
 
 // Sets up the match. Deterministic for a given desc.

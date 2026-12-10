@@ -1,6 +1,6 @@
 // Modern Era RTS prototype client.
 //
-//   rts_game [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai]
+//   rts_game [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random|fulda] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai]
 //            [--host [--port P] | --join ADDRESS[:PORT]] [--name NAME]   play online against one other person
 //            [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE]
 //            [--no-vsync] [--validation] [--frames N --screenshot FILE.ppm]
@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
             const char* m = value();
             opt.map = std::strcmp(m, "random") == 0   ? rts::sim::MapPreset::Random
                       : std::strcmp(m, "harbor") == 0 ? rts::sim::MapPreset::HarborPoint
+                      : std::strcmp(m, "fulda") == 0  ? rts::sim::MapPreset::Imported
                                                       : rts::sim::MapPreset::IronValley;
         }
         else if (is("--difficulty")) {
@@ -70,7 +71,7 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr,
-                         "usage: %s [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai] [--host [--port P] | --join ADDRESS[:PORT]] [--name NAME] [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
+                         "usage: %s [--difficulty easy|normal|hard|brutal] [--map valley|harbor|random|fulda] [--nation varkov|vantor] [--enemy varkov|vantor] [--watch] [--no-ai] [--host [--port P] | --join ADDRESS[:PORT]] [--name NAME] [--battle] [--airshow] [--units N] [--seed S] [--demo] [--replay FILE] [--record FILE] [--no-vsync] [--validation] "
                          "[--frames N --screenshot FILE.ppm] [--shaders DIR] [--assets DIR] [--no-models] [--warmup TICKS] [--look X Z] [--zoom HEIGHT]\n",
                          argv[0]);
             return 2;

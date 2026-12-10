@@ -50,10 +50,18 @@ public:
     // ---- Lobby
     // Players in the lobby so far, in slot order (the host is slot 0).
     const std::vector<PlayerSlot>& players() const { return slots_; }
-    // Host: starts the match with everyone in the lobby. The first players get the teams, any
-    // further ones watch; teams nobody plays go to the computer. The input delay is chosen from
-    // the slowest player's ping, unless `fixedDelayTurns` is given (tests that must replay
-    // the same on every run).
+    // The match being set up (map, number of teams, each team's side) with the players in
+    // setup().slots. Each player who joins gets a free team on the side with fewer players;
+    // when no team is free they watch.
+    // Asks for a team (or kSpectator) and a nation. The host decides: a team someone else
+    // plays is refused, the nation is always taken.
+    void choose(std::uint8_t team, sim::Nation nation);
+    // Host: changes the map, teams or sides before the start. Players whose team no longer
+    // exists are moved to a free one.
+    void configure(const sim::WorldConfig& world, const sim::ScenarioDesc& scenario);
+    // Host: starts the match with everyone in the lobby. Teams nobody plays go to the
+    // computer. The input delay is chosen from the slowest player's ping, unless
+    // `fixedDelayTurns` is given (tests that must replay the same on every run).
     void start(std::optional<std::uint32_t> fixedDelayTurns = std::nullopt);
 
     // ---- Match
@@ -86,6 +94,9 @@ private:
     void broadcast(const Message& m);
     void onHostMessage(PeerId peer, Message m);
     void onClientMessage(Message m);
+    std::uint8_t freeTeam(std::size_t forSlot) const;
+    void applyChoice(std::size_t slot, std::uint8_t team, sim::Nation nation);
+    void sendLobby();
     void hostCollect(std::uint8_t slot, std::uint32_t turn, std::vector<sim::Command> cmds);
     void hostChecksum(std::uint8_t slot, std::uint32_t tick, std::uint64_t value);
     void hostTrySendTurns();

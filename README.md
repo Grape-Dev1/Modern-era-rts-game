@@ -23,9 +23,9 @@ All stats live in `engine/sim/src/units.cpp`.
 
 ### Playing a match
 
-`rts_game` opens a start menu: pick the map (**Iron Valley**, **Harbor Point** or random hills) and the computer
+`rts_game` opens a start menu: pick the map (**Iron Valley**, **Harbor Point**, random hills or the **Fulda Gap** 4v4) and the computer
 opponent (Easy, Normal, Hard, Brutal), or watch the computer play itself. `F10` brings the menu back.
-From the command line: `rts_game --difficulty hard`, `--map harbor`, `--map random`, `--watch` (computer vs
+From the command line: `rts_game --difficulty hard`, `--map harbor`, `--map random`, `--map fulda`, `--watch` (computer vs
 computer), `--no-ai` (sandbox, nobody plays the other side), `--battle` (the old two-army battle).
 
 **Iron Valley** (the test map): two bases on low plateaus in opposite corners, a winding river
@@ -37,6 +37,18 @@ sea, each with an island. A strip of harbour runs past each base, so each side c
 right next to home and sail out into its own sea. A river crosses the middle from one sea to the
 other (a river mouth at each end); boats can sail up it as far as the fords, which is close enough
 to shell the ford supply points. Point-symmetric like Iron Valley.
+
+**Fulda Gap** (real-world terrain, 4v4): a 2.56 km square of central Germany around 50.67 N,
+9.77 E, built from real elevation data (93 m of relief: rolling hills, valleys, wooded ridges).
+Side A's four bases run down the west edge, side B's down the east edge, with a supply point in
+front of each base and a 3x3 grid of them across the middle. In single player you and three
+computer allies face four computer enemies. Allies share vision, never shoot each other, capture
+points together, and a side wins once every enemy headquarters is gone.
+
+Real-world maps are `.rtsmap` heightmaps in `assets/maps/`, made with
+`tools/terrain/import_heightmap.py --lat LAT --lon LON` from public elevation tiles (see
+`assets/maps/ATTRIBUTION.md`). Every player must have the same file: online, a different file is
+caught by its hash before the match starts.
 
 **The computer opponent** (`engine/sim/src/ai.cpp`) plays by the same rules: it sees only what its
 units see (it does know where your HQ is), pays for everything and gives ordinary orders. It builds
@@ -58,18 +70,22 @@ for the AI (from the design doc) is left for later; the C++ version is the refer
 
 ### Playing online
 
-Two people can play each other over a home network or the internet, by IP address (Steam invites
+Up to eight people can play over a home network or the internet, by IP address (Steam invites
 come later in M4):
 
 ```
-rts_game --host [--port 27450] [--map harbor] [--nation vantor] [--name Alex]   # you
-rts_game --join 192.168.1.20[:27450] [--nation varkov] [--name Sam]             # your friend
+rts_game --host [--port 27450] [--map fulda] [--nation vantor] [--name Alex]   # you
+rts_game --join 192.168.1.20[:27450] [--nation varkov] [--name Sam]           # your friends
 ```
 
-The host picks the map. The match starts as soon as the other player joins. Over the internet, the
+Both open the **online lobby**. The host picks the map, the size (1v1 to 4v4) and how well the
+computer plays; everyone sees the two sides, one row per army. Each player joins the side with
+fewer people; click any COMPUTER row to play there instead, pick your nation, or WATCH. The host
+presses START MATCH; every army nobody plays goes to the computer (so two friends can take on
+three computers each on Fulda Gap, or play together against them). Over the internet, the
 host's router must forward UDP port 27450 to the host's PC (Steam's relay will remove that step).
-Orders take effect after a short delay (200 to 600 ms, chosen from the ping), the same moment on
-both PCs. Pausing and the F10 menu are off during online matches.
+Orders take effect after a short delay (200 to 600 ms, chosen from the slowest ping), at the same
+moment on every PC. Pausing and the F10 menu are off during online matches.
 
 How it works (`engine/net`): lockstep, with the host relaying. Each player sends the host its
 orders for a turn a little in the future; the host sends every player everyone's orders once it has
@@ -80,8 +96,8 @@ Networking is Valve's GameNetworkingSockets (reliable, encrypted UDP).
 
 Testing without a window: `rts_headless --skirmish --netplay 8 --net-lag 150 --net-loss 2` plays a
 match between computer players that send their orders over real UDP, with fake lag and packet loss.
-CI runs that, plus a full 1v1 network match whose replay must be byte-identical on Windows and
-Linux. `rts_headless --skirmish --host` and `--join ADDRESS` do the same across two processes or PCs.
+CI runs that, a 4v4 on Fulda Gap with all eight armies played over the network, and a full 1v1
+network match whose replay must be byte-identical on Windows and Linux. `rts_headless --skirmish --host` and `--join ADDRESS` do the same across two processes or PCs.
 
 ### Bases and economy
 

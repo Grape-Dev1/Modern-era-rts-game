@@ -45,7 +45,7 @@ void World::suppress(FVec2 at, Fixed radius, TeamId shooterTeam, Fixed amount) {
             for (std::int32_t i = bucketHead_[static_cast<std::size_t>(y * bucketsX_ + x)]; i != -1;
                  i = bucketNext_[static_cast<std::size_t>(i)]) {
                 const Combatant& cand = combatants_[static_cast<std::size_t>(i)];
-                if (cand.team == shooterTeam || (cand.pos - at).lengthSq() > radius * radius) continue;
+                if (!hostile(cand.team, shooterTeam) || (cand.pos - at).lengthSq() > radius * radius) continue;
                 if (!registry_.valid(cand.e)) continue;
                 if (auto* soldier = registry_.try_get<Soldier>(cand.e)) {
                     // Cover soaks up some of the fear too.
@@ -67,7 +67,7 @@ void World::moraleShock(FVec2 at, TeamId team, Fixed amount) {
             for (std::int32_t i = bucketHead_[static_cast<std::size_t>(y * bucketsX_ + x)]; i != -1;
                  i = bucketNext_[static_cast<std::size_t>(i)]) {
                 const Combatant& cand = combatants_[static_cast<std::size_t>(i)];
-                if (cand.team != team || (cand.pos - at).lengthSq() > kAllyRange * kAllyRange) continue;
+                if (!allied(cand.team, team) || (cand.pos - at).lengthSq() > kAllyRange * kAllyRange) continue;
                 if (!registry_.valid(cand.e)) continue;
                 if (auto* soldier = registry_.try_get<Soldier>(cand.e)) soldier->morale = max(0_fx, soldier->morale - amount);
             }
@@ -139,7 +139,7 @@ void World::decide(entt::entity e, Soldier& soldier) {
                     const Combatant& cand = combatants_[static_cast<std::size_t>(i)];
                     if (cand.e == e) continue;
                     Fixed d2 = (cand.pos - pos).lengthSq();
-                    if (cand.team == team) {
+                    if (allied(cand.team, team)) {
                         if (d2 <= kAllyRange * kAllyRange) ++allies;
                     } else if (d2 <= kThreatRange * kThreatRange && fog_.visible(team, map_.cellOf(cand.pos))) {
                         threat += cand.armor == ArmorClass::Infantry ? 1 : 3;

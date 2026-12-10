@@ -82,6 +82,9 @@ jobs:
           "$BIN/rts_headless" --verify skirmish-${{ runner.os }}.rtsreplay
           "$BIN/rts_headless" --skirmish --map harbor --nations varkov,vantor --difficulty hard --seed 23 --ticks 36000 --record harbor-${{ runner.os }}.rtsreplay
           "$BIN/rts_headless" --verify harbor-${{ runner.os }}.rtsreplay
+          # 4v4 on the real-world Fulda Gap map (heights loaded from assets/maps/fulda_gap.rtsmap).
+          "$BIN/rts_headless" --skirmish --map fulda --teams 8 --nations varkov,varkov,vantor,vantor,vantor,varkov,vantor,varkov --difficulty hard --seed 23 --ticks 6000 --record fulda-${{ runner.os }}.rtsreplay
+          "$BIN/rts_headless" --verify fulda-${{ runner.os }}.rtsreplay
 
       - name: Network play (headless players over UDP) and replay
         shell: bash
@@ -93,6 +96,8 @@ jobs:
           "$BIN/rts_headless" --verify netplay-${{ runner.os }}.rtsreplay
           # Eight players (two armies, six watching) with 150 ms lag and 2% packet loss each way.
           "$BIN/rts_headless" --skirmish --netplay 8 --net-lag 150 --net-loss 2 --difficulty hard --seed 41 --ticks 1200 --port 27460
+          # A 4v4 on Fulda Gap: eight players over the network, every army played, with lag and loss.
+          "$BIN/rts_headless" --skirmish --map fulda --teams 8 --netplay 8 --net-lag 80 --net-loss 1 --difficulty hard --seed 5 --ticks 2400 --port 27470
 
       - uses: actions/upload-artifact@v4
         with:
@@ -101,6 +106,7 @@ jobs:
             soak-${{ runner.os }}.rtsreplay
             skirmish-${{ runner.os }}.rtsreplay
             harbor-${{ runner.os }}.rtsreplay
+            fulda-${{ runner.os }}.rtsreplay
             netplay-${{ runner.os }}.rtsreplay
 
       - uses: actions/upload-artifact@v4
@@ -124,4 +130,5 @@ jobs:
           cmp replay-Windows/soak-Windows.rtsreplay replay-Linux/soak-Linux.rtsreplay
           cmp replay-Windows/skirmish-Windows.rtsreplay replay-Linux/skirmish-Linux.rtsreplay
           cmp replay-Windows/harbor-Windows.rtsreplay replay-Linux/harbor-Linux.rtsreplay
+          cmp replay-Windows/fulda-Windows.rtsreplay replay-Linux/fulda-Linux.rtsreplay
           cmp replay-Windows/netplay-Windows.rtsreplay replay-Linux/netplay-Linux.rtsreplay

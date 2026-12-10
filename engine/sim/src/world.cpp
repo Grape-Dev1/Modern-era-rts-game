@@ -22,6 +22,7 @@ World::World(const WorldConfig& config)
       rng_(config.seed) {
     autonomy_.fill(Autonomy::Full);
     thinkTicks_.fill(10);
+    for (std::uint32_t t = 0; t < kMaxTeams; ++t) players_[t].alliance = static_cast<std::uint8_t>(t);
 }
 
 void World::setSoldierProfile(TeamId team, Autonomy autonomy, std::uint8_t thinkTicks) {
@@ -445,7 +446,9 @@ void World::fogSystem() {
         const auto& owner = view.get<const Owner>(e);
         const auto& vision = view.get<const Vision>(e);
         auto radius = static_cast<std::int32_t>((vision.range / map_.cellSize()).toInt());
-        fog_.reveal(owner.team, map_.cellOf(tr.pos), radius);
+        // Allies see what we see.
+        for (std::uint32_t t = 0; t < config_.teams && t < kMaxTeams; ++t)
+            if (allied(static_cast<TeamId>(t), owner.team)) fog_.reveal(static_cast<std::uint8_t>(t), map_.cellOf(tr.pos), radius);
     }
 }
 
@@ -516,7 +519,7 @@ std::uint64_t World::computeChecksum() const {
         h.add(static_cast<std::uint32_t>(autonomy_[t]) | static_cast<std::uint32_t>(thinkTicks_[t]) << 8 |
               static_cast<std::uint32_t>(players_[t].defeated ? 1 : 0) << 16);
         h.add(players_[t].supply);
-        h.add(static_cast<std::uint32_t>(players_[t].nation));
+        h.add(static_cast<std::uint32_t>(players_[t].nation) | static_cast<std::uint32_t>(players_[t].alliance) << 8);
     }
     h.add(static_cast<std::uint32_t>(winner_));
     for (const AiBrain& b : brains_) {

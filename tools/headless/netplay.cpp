@@ -39,11 +39,21 @@ struct NetPlayer {
         return world && (world->tick() >= endTick || world->winner() != World::kNoWinner);
     }
 
+    std::string assetDir;
+    bool mapMissing = false;
+
     void frame(std::uint32_t endTick, AiDifficulty difficulty) {
         session->update();
-        if (session->state() == Session::State::Running && !world) {
+        if (session->state() == Session::State::Running && !world && !mapMissing) {
             const MatchSetup& s = session->setup();
-            world = std::make_unique<World>(s.world);
+            WorldConfig config = s.world;
+            std::string error;
+            if (!resolveMap(config.map, assetDir, &error)) {
+                RTS_ERROR("slot {}: {}", session->localSlot(), error);
+                mapMissing = true;
+                return;
+            }
+            world = std::make_unique<World>(config);
             spawnScenario(*world, s.scenario);
             bot.team = session->localTeam();
             bot.difficulty = difficulty;
@@ -123,6 +133,7 @@ int runNetplay(const NetplayOptions& o) {
         }
         host.session = Session::host(*host.transport, PlayerSlot{"Host", 0, o.scenario.nations[0]}, baseSetup(o));
         host.useBot = o.bots;
+        host.assetDir = o.assetDir;
         players.push_back(std::move(host));
         if (o.mode == NetplayOptions::Mode::Host) RTS_INFO("netplay: hosting on port {}, waiting for {} more player(s)", o.port, o.players - 1);
     } else {
@@ -134,6 +145,7 @@ int runNetplay(const NetplayOptions& o) {
         }
         client.session = Session::join(*client.transport, PlayerSlot{"Headless", 0, o.scenario.nations[1]});
         client.useBot = o.bots;
+        client.assetDir = o.assetDir;
         players.push_back(std::move(client));
     }
     if (o.mode == NetplayOptions::Mode::Local) {
@@ -144,7 +156,8 @@ int runNetplay(const NetplayOptions& o) {
                 RTS_ERROR("networking: {}", error);
                 return 1;
             }
-            c.session = Session::join(*c.transport, PlayerSlot{"Bot " + std::to_string(i), 0, o.scenario.nations[i % 2]});
+            c.session = Session::join(*c.transport, PlayerSlot{"Bot " + std::to_string(i), 0, o.scenario.nations[i % World::kMaxTeams]});
+            c.assetDir = o.assetDir;
             players.push_back(std::move(c));
         }
     }

@@ -1,5 +1,6 @@
 #include "rts/sim/replay.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 
@@ -20,6 +21,9 @@ std::vector<std::byte> Replay::serialize() const {
     w.u64(world.map.seed);
     w.fixed(world.map.seaLevel);
     w.u8(static_cast<std::uint8_t>(world.map.preset));
+    w.u32(static_cast<std::uint32_t>(std::min<std::size_t>(world.map.name.size(), 64)));
+    for (std::size_t i = 0; i < world.map.name.size() && i < 64; ++i) w.u8(static_cast<std::uint8_t>(world.map.name[i]));
+    w.u64(world.map.fieldHash);
     w.u32(world.teams);
     w.u32(scenario.unitsPerTeam);
     w.u64(scenario.seed);
@@ -27,6 +31,7 @@ std::vector<std::byte> Replay::serialize() const {
     w.u8(scenario.computerTeams);
     w.u8(static_cast<std::uint8_t>(scenario.difficulty));
     for (Nation n : scenario.nations) w.u8(static_cast<std::uint8_t>(n));
+    for (std::uint8_t a : scenario.alliances) w.u8(a);
     w.u32(static_cast<std::uint32_t>(commands.size()));
     for (const auto& c : commands) writeCommand(w, c);
     w.u32(static_cast<std::uint32_t>(checksums.size()));
@@ -45,6 +50,10 @@ std::optional<Replay> Replay::deserialize(const std::vector<std::byte>& bytes) {
     rp.world.map.seed = r.u64();
     rp.world.map.seaLevel = r.fixed();
     rp.world.map.preset = static_cast<MapPreset>(r.u8());
+    const std::uint32_t nameLength = r.u32();
+    if (nameLength > 64) return std::nullopt;
+    for (std::uint32_t i = 0; i < nameLength; ++i) rp.world.map.name.push_back(static_cast<char>(r.u8()));
+    rp.world.map.fieldHash = r.u64();
     rp.world.teams = r.u32();
     rp.scenario.unitsPerTeam = r.u32();
     rp.scenario.seed = r.u64();
@@ -57,9 +66,10 @@ std::optional<Replay> Replay::deserialize(const std::vector<std::byte>& bytes) {
         nationsOk = nationsOk && v < kNationCount;
         n = static_cast<Nation>(v);
     }
+    for (std::uint8_t& a : rp.scenario.alliances) a = r.u8();
     if (!r.ok() || rp.world.map.width <= 0 || rp.world.map.height <= 0 || rp.world.map.width > 4096 ||
         rp.world.map.height > 4096 || rp.world.teams == 0 || rp.world.teams > 8 ||
-        static_cast<std::uint8_t>(rp.scenario.mode) > 2 || static_cast<std::uint8_t>(rp.world.map.preset) > 2 ||
+        static_cast<std::uint8_t>(rp.scenario.mode) > 2 || static_cast<std::uint8_t>(rp.world.map.preset) > 3 ||
         static_cast<std::uint8_t>(rp.scenario.difficulty) > 4 || !nationsOk)
         return std::nullopt;
     std::uint32_t n = r.u32();

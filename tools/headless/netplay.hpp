@@ -20,6 +20,7 @@ struct NetplayOptions {
     std::uint32_t ticks = 36000;
     int timeoutSeconds = 1800;
     std::string recordPath;
+    std::string assetDir;
     sim::WorldConfig world;
     sim::ScenarioDesc scenario;
 };

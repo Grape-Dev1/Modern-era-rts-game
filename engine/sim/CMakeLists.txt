@@ -8,6 +8,7 @@ add_library(rts_sim
     src/flowfield.cpp
     src/fog.cpp
     src/map.cpp
+    src/map_file.cpp
     src/replay.cpp
     src/scenario.cpp
     src/soldier_ai.cpp

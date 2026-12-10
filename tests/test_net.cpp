@@ -93,8 +93,8 @@ TEST_CASE("network messages survive encoding") {
     c.target = {12_fx, 34_fx};
     c.units = {3, 4, 5};
     const Message msgs[] = {msg::Hello{kProtocolVersion, "Alex", Nation::Vantor}, msg::Welcome{2}, msg::Reject{"full"},
-                            msg::Lobby{setup.slots}, msg::Start{setup}, msg::Commands{7, {c}}, msg::Turn{8, {c, c}},
-                            msg::Checksum{99, 0x1234567890ULL}, msg::Desync{100, 0, 2}, msg::Bye{200, 42}};
+                            msg::Lobby{setup, 1}, msg::Start{setup}, msg::Commands{7, {c}}, msg::Turn{8, {c, c}},
+                            msg::Checksum{99, 0x1234567890ULL}, msg::Desync{100, 0, 2}, msg::Bye{200, 42}, msg::Choose{3, Nation::Vantor}};
     for (const Message& m : msgs) {
         auto bytes = encode(m);
         auto back = decode(bytes);
@@ -203,4 +203,72 @@ TEST_CASE("when the host quits, the match ends for the other players with a mess
     }
     CHECK(players[1].session->state() == Session::State::Finished);
     CHECK(players[1].session->notice() == "Host left the match");
+}
+
+TEST_CASE("the lobby gives out teams side by side and lets players pick team and nation") {
+    LoopbackNetwork net({20, 0, 1});
+    MatchSetup base = ironValley();
+    base.world.teams = 8;
+    for (std::uint8_t t = 0; t < 8; ++t) base.scenario.alliances[t] = t < 4 ? 0 : 1;
+    std::vector<Player> players(5);
+    std::vector<Transport*> links(5, nullptr);
+    players[0].session = Session::host(net.host(), PlayerSlot{"Host", 0, Nation::Varkov}, base);
+    auto settle = [&] {
+        for (int ms = 0; ms < 300; ms += 10) {
+            net.advance(10);
+            for (Player& p : players)
+                if (p.session) p.session->update();
+        }
+    };
+    for (std::size_t i = 1; i < 5; ++i) {
+        links[i] = &net.connect();
+        players[i].session = Session::join(*links[i], PlayerSlot{"P" + std::to_string(i), 0, Nation::Varkov});
+        settle();  // join one at a time so the order is known
+    }
+    // Joiners go to the side with fewer people: host 0, then 4, 1, 5, 2.
+    const std::uint8_t expected[5] = {0, 4, 1, 5, 2};
+    for (std::size_t i = 0; i < 5; ++i) {
+        CHECK(players[i].session->localSlot() == i);
+        CHECK(players[i].session->localTeam() == expected[i]);
+        CHECK(players[i].session->setup().world.teams == 8);
+    }
+    // A team someone plays is refused; a free one is taken, with the nation, and everyone sees it.
+    players[1].session->choose(0, Nation::Vantor);
+    settle();
+    CHECK(players[1].session->localTeam() == 4);
+    CHECK(players[1].session->players()[1].nation == Nation::Vantor);
+    players[1].session->choose(7, Nation::Vantor);
+    settle();
+    for (Player& p : players) CHECK(p.session->players()[1].team == 7);
+    // A player leaving the lobby: the ones after them get their new slot numbers.
+    links[2]->close(kHostPeer);
+    settle();
+    players.erase(players.begin() + 2);
+    REQUIRE(players[0].session->players().size() == 4);
+    CHECK(players[2].session->localSlot() == 2);
+    CHECK(players[2].session->localTeam() == 5);
+    // The host shrinks the match to 2v2: anyone on a team that's gone moves to a free one.
+    MatchSetup small = base;
+    small.world.teams = 4;
+    small.scenario.alliances = {0, 0, 1, 1, 4, 5, 6, 7};
+    players[0].session->configure(small.world, small.scenario);
+    settle();
+    std::uint32_t used = 0;
+    for (Player& p : players) {
+        CHECK(p.session->localTeam() < 4);
+        used |= 1u << p.session->localTeam();
+        CHECK(p.session->setup().world.teams == 4);
+    }
+    CHECK(used == 0xF);  // four people, four teams
+    players[0].session->start();
+    play(net, players, 200);
+    const MatchSetup& s = players[0].session->setup();
+    CHECK(s.scenario.computerTeams == 0);
+    CHECK(s.scenario.nations[players[1].session->localTeam()] == Nation::Vantor);
+    for (Player& p : players) {
+        REQUIRE(p.world);
+        CHECK(p.checksums == players[0].checksums);
+        CHECK(p.world->allied(0, 1));
+        CHECK(p.world->hostile(1, 2));
+    }
 }
